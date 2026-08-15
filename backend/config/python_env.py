@@ -10,7 +10,7 @@ from typing import Iterable, List, Optional
 from .paths import detect_repo_root
 
 # Packages required for spreadsheet/PDF/chart generation in chat
-EXECUTION_PACKAGES = ("fpdf", "pandas", "openpyxl", "matplotlib", "numpy")
+EXECUTION_PACKAGES = ("reportlab", "fpdf", "pandas", "openpyxl", "matplotlib", "numpy")
 
 
 def python_candidates(repo_root: Optional[Path] = None) -> List[Path]:

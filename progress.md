@@ -10,3 +10,7 @@
 - Phase 6 (Advanced Context & Memory) implemented successfully.
 - Background offline summarization and entity extraction active.
 - Core tools framework complete.
+- **PDF Engine Integration**: Migrating to `reportlab`-based `PDFEngine` (`teal_corporate` default).
+
+## Technical Debt
+- **`fpdf` library**: Kept for backward compatibility during the `reportlab` migration. Should be completely removed in the future.

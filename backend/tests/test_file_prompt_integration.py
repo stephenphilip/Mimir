@@ -44,7 +44,7 @@ class TestFilePromptIntegration(unittest.TestCase):
         pdf.cell(200, 10, txt="Stephen Philip Kallarackal Resume Content", ln=1, align="C")
         pdf.cell(200, 10, txt="Skills: Python, React, Business Analysis", ln=2, align="C")
         
-        test_pdf_path = Path("tests/temp_test_resume.pdf")
+        test_pdf_path = Path(__file__).parent / "temp_test_resume.pdf"
         pdf.output(str(test_pdf_path))
         
         # Read binary data

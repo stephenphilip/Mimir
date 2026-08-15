@@ -18,7 +18,7 @@ def _safe_filename(title: str, ext: str) -> str:
 
 
 def generate_pdf(title: str, content: str, output_dir: Optional[Path] = None) -> Path:
-    from fpdf import FPDF
+    from .pdf_engine import PDFEngine
 
     def _safe(text: str) -> str:
         return text.encode("latin-1", errors="replace").decode("latin-1")
@@ -28,17 +28,20 @@ def generate_pdf(title: str, content: str, output_dir: Optional[Path] = None) ->
     filename = _safe_filename(title, "pdf")
     path = out_dir / filename
 
-    pdf = FPDF()
-    pdf.set_auto_page_break(auto=True, margin=15)
-    pdf.add_page()
-    pdf.set_font("Helvetica", "B", 16)
-    pdf.multi_cell(0, 10, _safe(title))
-    pdf.ln(4)
-    pdf.set_font("Helvetica", size=11)
-    for line in content.splitlines():
-        pdf.multi_cell(0, 6, _safe(line) if line else " ")
-        pdf.x = pdf.l_margin
-    pdf.output(str(path))
+    pdf = PDFEngine(
+        filename=str(path),
+        theme_name="teal_corporate",
+        has_cover=False,
+        header_text=_safe(title)[:50],
+        footer_text="Generated Document"
+    )
+    
+    pdf.add_heading(_safe(title), level=1)
+    
+    for para in content.split("\n\n"):
+        pdf.add_paragraph(_safe(para))
+        
+    pdf.build()
 
     if not path.is_file() or path.stat().st_size == 0:
         raise RuntimeError(f"PDF generation produced empty file: {path}")

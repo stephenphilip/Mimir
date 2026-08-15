@@ -151,7 +151,7 @@ class CapabilityRegistry:
         defaults = [
             CapabilityDefinition("chat", "Chat", "chat", "Conversational reasoning"),
             CapabilityDefinition("document", "Document", "document", "Structured document generation", provider_family="document"),
-            CapabilityDefinition("pdf", "PDF", "document", "PDF rendering", packages=["fpdf"], provider_family="document"),
+            CapabilityDefinition("pdf", "PDF", "document", "PDF rendering", packages=["reportlab", "fpdf"], provider_family="document"),
             CapabilityDefinition("docx", "DOCX", "document", "Word document rendering", packages=["python-docx"], provider_family="document"),
             CapabilityDefinition("markdown", "Markdown", "document", "Markdown rendering", provider_family="document"),
             CapabilityDefinition("html", "HTML", "document", "HTML rendering", provider_family="document"),
@@ -165,7 +165,7 @@ class CapabilityRegistry:
             # Legacy aliases used by existing orchestrator / tests
             CapabilityDefinition("reasoning", "Reasoning", "chat", "General reasoning"),
             CapabilityDefinition("python_execution", "Python Execution (legacy)", "python", "Legacy alias for python", runtime="python"),
-            CapabilityDefinition("pdf_generation", "PDF Generation (legacy)", "document", "Legacy alias", packages=["fpdf"], provider_family="document"),
+            CapabilityDefinition("pdf_generation", "PDF Generation (legacy)", "document", "Legacy alias", packages=["reportlab", "fpdf"], provider_family="document"),
             CapabilityDefinition("excel_generation", "Excel Generation (legacy)", "spreadsheet", "Legacy alias", packages=["pandas", "openpyxl"], runtime="python"),
             CapabilityDefinition("chart_generation", "Chart Generation (legacy)", "spreadsheet", "Legacy alias", packages=["matplotlib", "seaborn", "pandas"], runtime="python"),
             CapabilityDefinition("coding", "Coding", "python", "Code generation support"),

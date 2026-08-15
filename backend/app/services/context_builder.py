@@ -167,7 +167,7 @@ class ContextBuilder(IContextBuilder):
         if workflow == "structured_document":
             rules += (
                 "\nIMPORTANT — DOCUMENT WORKFLOW:\n"
-                "You generate DOCUMENT CONTENT ONLY as JSON. Do NOT write Python. Do NOT use fpdf.\n"
+                "You generate DOCUMENT CONTENT ONLY as JSON. Do NOT write Python. Do NOT use reportlab or fpdf.\n"
                 "The platform will render PDF/DOCX/Markdown from your JSON.\n"
                 "Return ONLY valid JSON with this shape:\n"
                 '{"title":"...","summary":"...","sections":[{"heading":"...","body":"...","bullets":["..."]}]}\n'

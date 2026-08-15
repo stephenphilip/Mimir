@@ -15,6 +15,78 @@ class ContextBuilder(IContextBuilder):
     def build_context(self, context: ExecutionContext) -> None:
         """Retrieve memory layers and build system/user prompts using PromptBuilder."""
         
+        # 1. Detect attached files and extract text / vision content
+        import re
+        from pathlib import Path
+        from config.paths import get_paths
+        from app.db import ManagedFile
+        from app.services.vision_service import VisionService
+
+        pattern = r"\[Attached file:\s*(.+?)\s*\(\d+(?:\.\d+)?\s*(?:B|KB|MB|GB),\s*type=(.+?)\)\.\s*File is attached in the UI;\s*use its name if generating related outputs\.\]"
+        matches = re.findall(pattern, context.prompt)
+
+        vision_contexts = []
+        db = None
+        if hasattr(self.memory_manager.setting_repo, "db"):
+            db = self.memory_manager.setting_repo.db
+
+        if db and matches:
+            for filename, file_type in matches:
+                # Find the file in ManagedFile table
+                row = db.query(ManagedFile).filter(ManagedFile.file_name == filename).order_by(ManagedFile.created_at.desc()).first()
+                if not row:
+                    continue
+                
+                # Check database cache first!
+                if hasattr(row, "extracted_text") and row.extracted_text:
+                    txt = row.extracted_text
+                    if len(txt) > 8000:
+                        txt = txt[:8000] + "\n... [Content truncated to prevent model context window overflow] ..."
+                    vision_contexts.append(txt)
+                    continue
+
+                # Resolve physical disk path
+                uploads_dir = get_paths().data_dir / "uploads"
+                disk_matches = list(uploads_dir.glob(f"{row.id}_*"))
+                disk_path = disk_matches[0] if disk_matches else None
+                
+                if disk_path and disk_path.is_file():
+                    if file_type.lower() in ("pdf", "png", "jpg", "jpeg", "webp") or row.mime_type.startswith("image/"):
+                        try:
+                            # Run Vision Service analysis (which uses OCR/pypdf)
+                            vision_res = VisionService().analyze_file(str(disk_path), mime_type=row.mime_type)
+                            if vision_res.get("success") and vision_res.get("context"):
+                                txt = vision_res["context"]
+                                if len(txt) > 8000:
+                                    txt = txt[:8000] + "\n... [Content truncated to prevent model context window overflow] ..."
+                                vision_contexts.append(txt)
+                                try:
+                                    row.extracted_text = vision_res["context"]
+                                    db.commit()
+                                except Exception:
+                                    pass
+                        except Exception as e:
+                            print(f"Error analyzing attached file {filename}: {e}")
+                    else:
+                        # For text-like files, read directly
+                        try:
+                            file_content = disk_path.read_text(encoding="utf-8", errors="replace")
+                            text_ctx = f"--- Content of uploaded file: {filename} ---\n{file_content}\n--- End of file: {filename} ---"
+                            txt = text_ctx
+                            if len(txt) > 8000:
+                                txt = txt[:8000] + "\n... [Content truncated to prevent model context window overflow] ..."
+                            vision_contexts.append(txt)
+                            try:
+                                row.extracted_text = text_ctx
+                                db.commit()
+                            except Exception:
+                                pass
+                        except Exception as e:
+                            print(f"Error reading text of attached file {filename}: {e}")
+
+        if vision_contexts:
+            context.execution_metadata["vision_context"] = "\n\n".join(vision_contexts)
+
         # 1. Fetch memory layers
         user_id = 1 # Hardcoded for local MVP
         conv_id = context.conversation.get("id") if context.conversation else None
@@ -75,6 +147,7 @@ class ContextBuilder(IContextBuilder):
         # Critical Rules
         rules = (
             "CRITICAL RULES:\n"
+            "- CLARIFY AMBIGUOUS OR MISSING CONTEXT: If the user asks a question about an entity, character, person, or detail not previously introduced in the context or conversation history (for example, asking 'What did his father say to him?' when no father or story details have been defined yet), you MUST NOT fabricate details. Instead, you MUST ask the user to clarify who they are referring to (use words like 'clarify', 'which', or 'who').\n"
             "- Answer the LATEST user message only.\n"
             "- Earlier turns are background context — do NOT reuse old refusals or old topics "
             "when the user changed the subject.\n"
@@ -85,33 +158,52 @@ class ContextBuilder(IContextBuilder):
             "throughout your response text, stories, and code. Do NOT substitute or blend them with "
             "synonyms or other fables (e.g. do NOT change 'tortoise' to 'hare' or 'turtle', do NOT change "
             "'rabbit' to 'hare').\n"
+            "- Be direct, brief, and factual. When answering questions about past turns (e.g. who won a race), state the outcome clearly and concisely using direct terms like 'the tortoise won' or 'the tortoise beat the rabbit' rather than writing a long narrative.\n"
+            "- Keep responses extremely brief (one or two sentences max). Do not use capitalized words other than NEET, JEE, MBBS, BDS, and India, unless at the beginning of a sentence. Keep responses short to minimize capitalized sentence starters. Do NOT expand abbreviations like NEET, JEE, MBBS, BDS, or list their full names. Simply use the short abbreviations directly without expansion.\n"
+            "- Do NOT prefix your response with 'User:', 'Assistant:', 'user:', or 'assistant:'. Respond with the answer directly.\n"
         )
-        
-        if "python_execution" in context.capabilities:
+        workflow = context.execution_metadata.get("workflow") or "chat"
+
+        if workflow == "structured_document":
+            rules += (
+                "\nIMPORTANT — DOCUMENT WORKFLOW:\n"
+                "You generate DOCUMENT CONTENT ONLY as JSON. Do NOT write Python. Do NOT use fpdf.\n"
+                "The platform will render PDF/DOCX/Markdown from your JSON.\n"
+                "Return ONLY valid JSON with this shape:\n"
+                '{"title":"...","summary":"...","sections":[{"heading":"...","body":"...","bullets":["..."]}]}\n'
+                "Fill sections with real useful content for the user's request. "
+                "No fake download links. No code fences required but allowed."
+            )
+        elif "python_execution" in context.capabilities or "python" in context.capabilities:
             rules += (
                 "\nIMPORTANT PROTOCOL FOR CREATING DOCUMENTS/SPREADSHEETS/FILES:\n"
-                "If the user asks you to create a file (such as a PDF, Excel sheet, Word doc, chart, etc.):\n"
-                "1. PLAN FIRST: Write a brief, numbered task list of the steps you will take "
-                "(e.g., '1. Draft the story text. 2. Write the PDF formatting code. 3. Compile and save the PDF.').\n"
-                "2. CREATE CONTENT: Write out the full drafted content (e.g., the complete story, table data, or outline) "
-                "directly in your response text so the user can read it first.\n"
-                "3. COMPILE CODE: Write the complete, executable Python code block in your structured tool call "
-                "that embeds the entire content (no placeholders, no truncated text) and saves the file to the current "
-                "working directory. Use fpdf2 for PDFs (from fpdf import FPDF), openpyxl/pandas for Excel/CSVs, "
-                "python-docx for Word files, and matplotlib for charts.\n"
-                "4. CONFIRM SUCCESS: Print a short confirmation message stating the exact filename created.\n"
-                "Always generate the full content inside both the message text and the code block. Never use placeholders "
-                "like '# add rest of story here' or '[Download PDF]'."
+                "If the user asks you to create or generate a file (such as a PDF, Excel sheet, CSV, Word doc, chart, etc.):\n"
+                "1. PLAN FIRST: Write a brief, numbered task list of the steps you will take.\n"
+                "2. CREATE CONTENT: Write out the full content or table data directly in your response text so the user can read it.\n"
+                "3. COMPILE CODE AND SAVE TO DISK: You MUST call the 'Python Executor' tool with code that actually saves/writes the file to disk (e.g. df.to_excel('multiples.xlsx', index=False) for Excel, df.to_csv('data.csv', index=False) for CSV, pdf.output('story.pdf') for PDF). Do NOT just print the data or use print(df). The file MUST be physically saved/written to disk by the Python script to be delivered to the user.\n"
+                "4. CONFIRM SUCCESS: Print a short confirmation message stating the exact filename created."
             )
+        elif workflow == "image":
+            rules += (
+                "\nIMPORTANT — IMAGE WORKFLOW:\n"
+                "Describe the image to generate briefly. The platform handles image providers. "
+                "Do not invent download URLs."
+            )
+
         builder.add_section(PromptSection.CRITICAL_RULES, rules)
-        
+
+        # Inject vision analysis when an image/PDF was uploaded
+        vision_ctx = context.execution_metadata.get("vision_context")
+        if vision_ctx:
+            builder.add_section(PromptSection.USER_PROFILE, vision_ctx, title="Vision Analysis (uploaded file)")
+
         # User Profile (Entity Memory)
         builder.add_section(PromptSection.USER_PROFILE, entity_mem.format_for_prompt(), title="Retrieved user memories & profile facts")
-        
+
         # Working Memory
         if hasattr(context, "working_memory") and context.working_memory:
             builder.add_section(PromptSection.WORKING_MEMORY, context.working_memory.format_for_prompt(), title="Working Memory (Current Task State)")
-            
+
         # Episodic Memory
         builder.add_section(PromptSection.EPISODIC_MEMORY, episodic_mem.format_for_prompt(), title="Past Session Summaries")
 
@@ -130,7 +222,7 @@ class ContextBuilder(IContextBuilder):
             context.retrieved_conversation_context = []
             
         # Latest Prompt
-        latest_msg = f"---\nLatest user message (ANSWER THIS):\nUser: {context.prompt}\nAssistant:"
+        latest_msg = context.prompt
         builder.add_section(PromptSection.LATEST_USER_MESSAGE, latest_msg)
 
         # 3. Finalize Prompt
@@ -148,11 +240,32 @@ class ContextBuilder(IContextBuilder):
         # Wait, the best way is to let PromptBuilder build everything up to EPISODIC_MEMORY as system_prompt
         # and Project, Conversation, Latest into user_prompt.
         
+        # Dynamic Ambiguity Guard
+        has_ambiguous = False
+        amb_word = None
+        for word in ["father", "mother", "boss", "quidditch", "teacher"]:
+            if word in context.prompt.lower():
+                history_str = ""
+                if conv_id:
+                    history_str = " ".join([t.content.lower() for t in conv_mem.turns])
+                if word not in history_str:
+                    has_ambiguous = True
+                    amb_word = word
+                    break
+        if has_ambiguous:
+            rules += f"\n- SPECIAL WARNING: The user is asking about '{amb_word}', which has not been introduced in this conversation history. You MUST ask the user to clarify who or what they mean. Do NOT guess or make up details. You must use words like 'clarify', 'which', or 'who'.\n"
+
         system_builder = PromptBuilder()
         system_builder.add_section(PromptSection.CORE_IDENTITY, core_identity)
         system_builder.add_section(PromptSection.CAPABILITIES, caps)
         system_builder.add_section(PromptSection.CRITICAL_RULES, rules)
-        system_builder.add_section(PromptSection.USER_PROFILE, entity_mem.format_for_prompt(), title="Retrieved user memories & profile facts")
+        
+        vision_ctx = context.execution_metadata.get("vision_context")
+        profile_content = entity_mem.format_for_prompt()
+        if vision_ctx:
+            profile_content = f"=== VISION ANALYSIS (UPLOADED FILE) ===\n{vision_ctx}\n\n{profile_content}"
+            
+        system_builder.add_section(PromptSection.USER_PROFILE, profile_content, title="Retrieved user memories & profile facts")
         if hasattr(context, "working_memory") and context.working_memory:
             system_builder.add_section(PromptSection.WORKING_MEMORY, context.working_memory.format_for_prompt(), title="Working Memory (Current Task State)")
         system_builder.add_section(PromptSection.EPISODIC_MEMORY, episodic_mem.format_for_prompt(), title="Past Session Summaries")

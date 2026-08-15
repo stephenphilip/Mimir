@@ -154,18 +154,26 @@ def _start_ollama_service() -> None:
     except Exception:
         pass
 
-    print("  Starting Ollama server ...")
+    ollama_exe = shutil.which("ollama")
+    if not ollama_exe and sys.platform == "win32":
+        local_app = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"
+        if local_app.exists():
+            ollama_exe = str(local_app)
+    if not ollama_exe:
+        ollama_exe = "ollama"
+
+    print(f"  Starting Ollama server ({ollama_exe}) ...")
     if sys.platform == "win32":
         # Ollama on Windows self-daemonises when invoked without a subcommand
         subprocess.Popen(
-            ["ollama", "serve"],
+            [ollama_exe, "serve"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
     else:
         subprocess.Popen(
-            ["ollama", "serve"],
+            [ollama_exe, "serve"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
@@ -286,6 +294,24 @@ def ensure_frontend_deps(frontend_dir: Path) -> None:
         sys.exit(1)
 
 
+def _load_mimir_env(root_dir: Path) -> None:
+    """Load mimir.env into process environment (simple KEY=VALUE format)."""
+    for name in ("mimir.env", ".env"):
+        env_file = root_dir / name
+        if not env_file.is_file():
+            continue
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            key, value = key.strip(), value.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = value
+        print(f"[Env] Loaded {env_file.name}")
+        break
+
+
 def drain_output(proc: subprocess.Popen, label: str) -> None:
     if proc.stdout is None:
         return
@@ -304,6 +330,7 @@ def main():
     print("==============================================================")
 
     root_dir = Path(__file__).resolve().parent
+    _load_mimir_env(root_dir)
     backend_dir = root_dir / "backend"
     frontend_dir = root_dir / "frontend"
 

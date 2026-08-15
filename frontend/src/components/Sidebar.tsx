@@ -9,6 +9,8 @@ import {
   Sparkles,
   Folder,
   Pencil,
+  FolderOpen,
+  Activity,
   ChevronDown,
 } from "lucide-react";
 import type { Conversation, NavView } from "../types";
@@ -22,6 +24,7 @@ interface Props {
   activeConvId: string;
   onSelectChat: (id: string) => void;
   onNewChat: () => void;
+  onFocusChatSearch: () => void;
   onDeleteChat: (id: string) => void;
   search: string;
   onSearchChange: (value: string) => void;
@@ -36,6 +39,7 @@ interface Props {
   onShareChat: (id: string) => void;
   onMoveChatToProject: (chatId: string, projectId: string | null) => void;
   onStartGroup: (id: string) => void;
+  developerToolsEnabled?: boolean;
 }
 
 export function Sidebar({
@@ -45,6 +49,7 @@ export function Sidebar({
   activeConvId,
   onSelectChat,
   onNewChat,
+  onFocusChatSearch,
   onDeleteChat,
   search,
   onSearchChange,
@@ -59,6 +64,7 @@ export function Sidebar({
   onShareChat,
   onMoveChatToProject,
   onStartGroup,
+  developerToolsEnabled = false,
 }: Props) {
   const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
   const q = search.trim().toLowerCase();
@@ -102,12 +108,32 @@ export function Sidebar({
         </button>
         <button
           type="button"
+          className={`side-nav-item ${view === "files" ? "is-active" : ""}`}
+          onClick={() => onNavigate("files")}
+          aria-current={view === "files" ? "page" : undefined}
+        >
+          <FolderOpen size={16} aria-hidden="true" />
+          <span>Files</span>
+        </button>
+        {developerToolsEnabled && (
+          <button
+            type="button"
+            className={`side-nav-item ${view === "runtime" ? "is-active" : ""}`}
+            onClick={() => onNavigate("runtime")}
+            aria-current={view === "runtime" ? "page" : undefined}
+          >
+            <Activity size={16} aria-hidden="true" />
+            <span>Runtime</span>
+          </button>
+        )}
+        <button
+          type="button"
           className={`side-nav-item ${view === "marketplace" ? "is-active" : ""}`}
           onClick={() => onNavigate("marketplace")}
           aria-current={view === "marketplace" ? "page" : undefined}
         >
           <Store size={16} aria-hidden="true" />
-          <span>Plugins</span>
+          <span>Marketplace</span>
         </button>
       </nav>
 
@@ -129,139 +155,145 @@ export function Sidebar({
           />
         </label>
 
-        {filter(pinned).length > 0 && (
-          <div className="chat-group">
-            <div className="chat-group-title">
-              <Pin size={12} /> Pinned
+        <div className="side-chats-list">
+          {filter(pinned).length > 0 && (
+            <div className="chat-group">
+              <div className="chat-group-title">
+                <Pin size={12} /> Pinned
+              </div>
+              {filter(pinned).map((c) => (
+                <ChatRow
+                  key={c.id}
+                  conv={c}
+                  projects={projects}
+                  active={activeConvId === c.id}
+                  onSelect={() => {
+                    onSelectChat(c.id);
+                    onNavigate("chats");
+                  }}
+                  onNewChat={onNewChat}
+                  onFocusChatSearch={onFocusChatSearch}
+                  onDelete={() => onDeleteChat(c.id)}
+                  onPin={() => onPinChat(c.id)}
+                  onArchive={() => onArchiveChat(c.id)}
+                  onRename={() => onRenameChat(c.id)}
+                  onShare={() => onShareChat(c.id)}
+                  onMoveToProject={(pid) => onMoveChatToProject(c.id, pid)}
+                  onStartGroup={() => onStartGroup(c.id)}
+                />
+              ))}
             </div>
-            {filter(pinned).map((c) => (
-              <ChatRow
-                key={c.id}
-                conv={c}
-                projects={projects}
-                active={activeConvId === c.id}
-                onSelect={() => {
-                  onSelectChat(c.id);
-                  onNavigate("chats");
-                }}
-                onDelete={() => onDeleteChat(c.id)}
-                onPin={() => onPinChat(c.id)}
-                onArchive={() => onArchiveChat(c.id)}
-                onRename={() => onRenameChat(c.id)}
-                onShare={() => onShareChat(c.id)}
-                onMoveToProject={(pid) => onMoveChatToProject(c.id, pid)}
-                onStartGroup={() => onStartGroup(c.id)}
-              />
-            ))}
-          </div>
-        )}
-
-        <div className="chat-group">
-          <div className="chat-group-title projects-head">
-            <span>
-              <Folder size={12} /> Projects
-            </span>
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label="New project"
-              title="New project"
-              onClick={onCreateProject}
-            >
-              <Plus size={13} />
-            </button>
-          </div>
-
-          <div className="projects-container">
-            {projects.map((p) => {
-              const projectChats = visible.filter((c) => c.project_id === p.id);
-              const isCollapsed = collapsedProjects[p.id];
-              const isSelected = activeProjectId === p.id;
-              return (
-                <div key={p.id} className={`project-group-wrap ${isSelected ? "is-selected" : ""}`}>
-                  <div className="project-group-header">
-                    <button
-                      type="button"
-                      className="project-group-toggle"
-                      onClick={() => {
-                        onSelectProject(p.id);
-                        toggleProject(p.id);
-                      }}
-                    >
-                      <ChevronDown
-                        size={12}
-                        className={`caret-icon ${isCollapsed ? "is-collapsed" : ""}`}
-                      />
-                      <Folder size={13} />
-                      <span className="project-name">{p.name}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn project-edit"
-                      aria-label={`Rename ${p.name}`}
-                      onClick={() => onRenameProject(p.id)}
-                    >
-                      <Pencil size={11} />
-                    </button>
-                  </div>
-                  {!isCollapsed && (
-                    <div className="project-group-chats">
-                      {filter(projectChats).length === 0 ? (
-                        <p className="side-empty-project">No chats in project</p>
-                      ) : (
-                        filter(projectChats).map((c) => (
-                          <ChatRow
-                            key={c.id}
-                            conv={c}
-                            projects={projects}
-                            active={activeConvId === c.id}
-                            onSelect={() => {
-                              onSelectChat(c.id);
-                              onNavigate("chats");
-                            }}
-                            onDelete={() => onDeleteChat(c.id)}
-                            onPin={() => onPinChat(c.id)}
-                            onArchive={() => onArchiveChat(c.id)}
-                            onRename={() => onRenameChat(c.id)}
-                            onShare={() => onShareChat(c.id)}
-                            onMoveToProject={(pid) => onMoveChatToProject(c.id, pid)}
-                            onStartGroup={() => onStartGroup(c.id)}
-                          />
-                        ))
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="chat-group">
-          <div className="chat-group-title">Direct Chats</div>
-          {filter(directChats).length === 0 ? (
-            <p className="side-empty">No direct chats</p>
-          ) : (
-            filter(directChats).map((c) => (
-              <ChatRow
-                key={c.id}
-                conv={c}
-                projects={projects}
-                active={activeConvId === c.id}
-                onSelect={() => {
-                  onSelectChat(c.id);
-                  onNavigate("chats");
-                }}
-                onDelete={() => onDeleteChat(c.id)}
-                onPin={() => onPinChat(c.id)}
-                onArchive={() => onArchiveChat(c.id)}
-                onRename={() => onRenameChat(c.id)}
-                onShare={() => onShareChat(c.id)}
-                onMoveToProject={(pid) => onMoveChatToProject(c.id, pid)}
-                onStartGroup={() => onStartGroup(c.id)}
-              />
-            ))
           )}
+
+          <div className="chat-group">
+            <div className="chat-group-title projects-head">
+              <span>
+                <Folder size={12} /> Projects
+              </span>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="New project"
+                title="New project"
+                onClick={onCreateProject}
+              >
+                <Plus size={13} />
+              </button>
+            </div>
+
+            <div className="projects-container">
+              {projects.map((p) => {
+                const projectChats = visible.filter((c) => c.project_id === p.id);
+                const isCollapsed = collapsedProjects[p.id];
+                const isSelected = activeProjectId === p.id;
+                return (
+                  <div key={p.id} className={`project-group-wrap ${isSelected ? "is-selected" : ""}`}>
+                    <div className="project-group-header">
+                      <button
+                        type="button"
+                        className="project-group-toggle"
+                        onClick={() => {
+                          onSelectProject(p.id);
+                          toggleProject(p.id);
+                        }}
+                      >
+                        <ChevronDown
+                          size={12}
+                          className={`caret-icon ${isCollapsed ? "is-collapsed" : ""}`}
+                        />
+                        <Folder size={13} />
+                        <span className="project-name">{p.name}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn project-edit"
+                        aria-label={`Rename ${p.name}`}
+                        onClick={() => onRenameProject(p.id)}
+                      >
+                        <Pencil size={11} />
+                      </button>
+                    </div>
+                    {!isCollapsed && (
+                      <div className="project-group-chats">
+                        {filter(projectChats).length === 0 ? (
+                          <p className="side-empty-project">No chats in project</p>
+                        ) : (
+                          filter(projectChats).map((c) => (
+                            <ChatRow
+                              key={c.id}
+                              conv={c}
+                              projects={projects}
+                              active={activeConvId === c.id}
+                              onSelect={() => {
+                                onSelectChat(c.id);
+                                onNavigate("chats");
+                              }}
+                              onDelete={() => onDeleteChat(c.id)}
+                              onPin={() => onPinChat(c.id)}
+                              onArchive={() => onArchiveChat(c.id)}
+                              onRename={() => onRenameChat(c.id)}
+                              onShare={() => onShareChat(c.id)}
+                              onMoveToProject={(pid) => onMoveChatToProject(c.id, pid)}
+                              onStartGroup={() => onStartGroup(c.id)}
+                            />
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="chat-group">
+            <div className="chat-group-title">Direct Chats</div>
+            {filter(directChats).length === 0 ? (
+              <p className="side-empty">No direct chats</p>
+            ) : (
+              filter(directChats).map((c) => (
+                <ChatRow
+                  key={c.id}
+                  conv={c}
+                  projects={projects}
+                  active={activeConvId === c.id}
+                  onSelect={() => {
+                    onSelectChat(c.id);
+                    onNavigate("chats");
+                  }}
+                  onNewChat={onNewChat}
+                  onFocusChatSearch={onFocusChatSearch}
+                  onDelete={() => onDeleteChat(c.id)}
+                  onPin={() => onPinChat(c.id)}
+                  onArchive={() => onArchiveChat(c.id)}
+                  onRename={() => onRenameChat(c.id)}
+                  onShare={() => onShareChat(c.id)}
+                  onMoveToProject={(pid) => onMoveChatToProject(c.id, pid)}
+                  onStartGroup={() => onStartGroup(c.id)}
+                />
+              ))
+            )}
+          </div>
         </div>
       </div>
 
@@ -284,6 +316,8 @@ function ChatRow({
   projects,
   active,
   onSelect,
+  onNewChat,
+  onFocusChatSearch,
   onDelete,
   onPin,
   onArchive,
@@ -296,6 +330,8 @@ function ChatRow({
   projects: Project[];
   active: boolean;
   onSelect: () => void;
+  onNewChat: () => void;
+  onFocusChatSearch: () => void;
   onDelete: () => void;
   onPin: () => void;
   onArchive: () => void;
@@ -313,6 +349,8 @@ function ChatRow({
       <ChatContextMenu
         conv={conv}
         projects={projects}
+        onNewChat={onNewChat}
+        onFocusChatSearch={onFocusChatSearch}
         onPin={onPin}
         onArchive={onArchive}
         onRename={onRename}

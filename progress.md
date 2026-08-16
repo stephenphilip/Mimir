@@ -11,6 +11,10 @@
 - Background offline summarization and entity extraction active.
 - Core tools framework complete.
 - **PDF Engine Integration**: Migrating to `reportlab`-based `PDFEngine` (`teal_corporate` default).
+- **Cross-Platform & Storage**: Added `OLLAMA_MODELS` and `PIP_CACHE_DIR` storage override examples in `mimir.env.example` for macOS / External SSD deployment.
+- **macOS Guide**: Created [`input_for_development/run_on_mac.md`](file:///d:/VS%20code/Mimir/input_for_development/run_on_mac.md) detailing external SSD setup steps.
+
+
 
 ## Technical Debt
 - **`fpdf` library**: Kept for backward compatibility during the `reportlab` migration. Should be completely removed in the future.

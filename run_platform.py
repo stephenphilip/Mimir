@@ -180,12 +180,31 @@ def _start_ollama_service() -> None:
         )
 
 
+def confirm_prompt(prompt_text: str, default: bool = False) -> bool:
+    """Prompt the user for [y/N] confirmation. Returns True if confirmed."""
+    if not sys.stdin.isatty():
+        auto_env = os.environ.get("MIMIR_AUTO_CONFIRM", "").strip().lower()
+        if auto_env in ("1", "true", "yes", "y"):
+            return True
+        return default
+
+    suffix = " [Y/n]: " if default else " [y/N]: "
+    try:
+        response = input(prompt_text + suffix).strip().lower()
+        if not response:
+            return default
+        return response in ("y", "yes")
+    except (KeyboardInterrupt, EOFError):
+        print()
+        return False
+
+
 def ensure_ollama() -> None:
     """
     Check if Ollama is installed and reachable.
-    If not installed, download and install the latest stable version.
+    If not installed, ask for user confirmation before downloading/installing.
     If installed but not running, start the server.
-    Exits the process on unrecoverable failure.
+    Exits the process on failure or user cancellation.
     """
     version = _ollama_version()
 
@@ -193,8 +212,13 @@ def ensure_ollama() -> None:
         print(f"[Ollama] Found: {version}")
     else:
         latest_tag = _fetch_latest_version()
-        print(f"[Ollama] Not found. Installing {latest_tag} ...")
+        print(f"[Ollama] Not found (Latest stable tag: {latest_tag}).")
+        if not confirm_prompt("Do you want to download and install Ollama automatically?"):
+            print("[Ollama] Automatic installation declined by user.")
+            print("Please install Ollama manually from: https://ollama.com/download")
+            sys.exit(1)
 
+        print(f"[Ollama] Installing {latest_tag} ...")
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             if sys.platform == "win32":
@@ -217,6 +241,7 @@ def ensure_ollama() -> None:
         print("\nError: Ollama installed but server did not respond within 30 seconds.")
         print("Try running 'ollama serve' manually in another terminal.")
         sys.exit(1)
+
 
 
 def resolve_python(root_dir: Path, backend_dir: Path) -> Path:
@@ -277,7 +302,13 @@ def ensure_frontend_deps(frontend_dir: Path) -> None:
     if node_modules.is_dir() and vite_bin.is_file():
         return
 
-    print("Frontend dependencies missing. Running npm install ...")
+    print("\n[Frontend] Dependencies (node_modules) are missing.")
+    if not confirm_prompt("Do you want to run 'npm install' now?"):
+        print("[Frontend] Installation declined by user.")
+        print("Error: Vite frontend requires node_modules. Please run 'npm install' inside frontend/ manually.")
+        sys.exit(1)
+
+    print("[Frontend] Running npm install ...")
     npm_cmd = _get_npm_command()
     result = subprocess.run(
         npm_cmd + ["install"],
@@ -341,12 +372,23 @@ def main():
     python_exe = resolve_python(root_dir, backend_dir)
 
     if not python_exe.exists():
-        print(f"Error: Virtual environment not found at {python_exe}")
-        print("Create one, e.g.: python -m venv venv && venv\\Scripts\\activate")
-        print("Then: pip install -r backend\\requirements.txt")
-        sys.exit(1)
+        print(f"\n[Backend] Virtual environment not found at {python_exe}")
+        if confirm_prompt("Do you want to create a virtual environment and install backend requirements now?"):
+            target_venv = backend_dir / ".venv" if (backend_dir / "app").exists() else root_dir / "venv"
+            print(f"[Backend] Creating virtual environment at {target_venv} ...")
+            subprocess.run([sys.executable, "-m", "venv", str(target_venv)], check=True)
+            python_exe = resolve_python(root_dir, backend_dir)
+            req_file = backend_dir / "requirements.txt"
+            if req_file.exists():
+                print("[Backend] Installing requirements.txt ...")
+                subprocess.run([str(python_exe), "-m", "pip", "install", "-r", str(req_file)], check=True)
+        else:
+            print("[Backend] Virtual environment creation declined by user.")
+            print("Create one manually, e.g.: python -m venv venv && pip install -r backend/requirements.txt")
+            sys.exit(1)
 
     ensure_frontend_deps(frontend_dir)
+
 
     print("\n[1/2] Starting FastAPI Backend on http://localhost:8000 ...")
     backend_proc = subprocess.Popen(

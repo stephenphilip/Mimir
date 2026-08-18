@@ -138,6 +138,23 @@ export const api = {
         workspace_id: workspaceId,
       }),
     }),
+  getOllamaStatus: () => json<{
+    installed: boolean;
+    running: boolean;
+    default_model_installed: boolean;
+    version: string | null;
+  }>("/api/system/ollama-status"),
+  startAutoSetup: () => json<{ status: string }>("/api/system/setup/auto-setup", { method: "POST" }),
+  installOllama: () => json<{ status: string }>("/api/system/setup/install-ollama", { method: "POST" }),
+  startOllamaService: () => json<{ status: string }>("/api/system/setup/start-service", { method: "POST" }),
+  pullDefaultModel: () => json<{ status: string }>("/api/system/setup/pull-model", { method: "POST" }),
+  getSetupProgress: () => json<{
+    status: "idle" | "installing_ollama" | "starting_service" | "pulling_model" | "completed" | "failed";
+    step?: string;
+    message?: string;
+    progress: number;
+    error: string | null;
+  }>("/api/system/setup/progress"),
   artifactUrl: (filePath: string) => {
     if (filePath.startsWith("http")) return filePath;
     if (filePath.startsWith("/api/")) return `${BACKEND_URL}${filePath}`;

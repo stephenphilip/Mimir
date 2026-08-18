@@ -201,46 +201,22 @@ def confirm_prompt(prompt_text: str, default: bool = False) -> bool:
 
 def ensure_ollama() -> None:
     """
-    Check if Ollama is installed and reachable.
-    If not installed, ask for user confirmation before downloading/installing.
-    If installed but not running, start the server.
-    Exits the process on failure or user cancellation.
+    Check if Ollama is installed.
+    - If not installed: Log and proceed directly to starting backend/frontend so the Web UI Onboarding Wizard handles installation.
+    - If installed: Ensure the background daemon is running, start it if not running, then proceed.
     """
     version = _ollama_version()
+    if not version:
+        print("[Ollama] Not installed. Starting backend & frontend for Web UI onboarding...")
+        return
 
-    if version:
-        print(f"[Ollama] Found: {version}")
-    else:
-        latest_tag = _fetch_latest_version()
-        print(f"[Ollama] Not found (Latest stable tag: {latest_tag}).")
-        if not confirm_prompt("Do you want to download and install Ollama automatically?"):
-            print("[Ollama] Automatic installation declined by user.")
-            print("Please install Ollama manually from: https://ollama.com/download")
-            sys.exit(1)
-
-        print(f"[Ollama] Installing {latest_tag} ...")
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_dir = Path(tmp)
-            if sys.platform == "win32":
-                ok = _install_ollama_windows(tmp_dir)
-            elif sys.platform == "darwin":
-                ok = _install_ollama_macos(tmp_dir)
-            else:
-                ok = _install_ollama_linux()
-
-        if not ok:
-            print("\nError: Ollama installation failed.")
-            print("Please install it manually from: https://ollama.com/download")
-            sys.exit(1)
-
-        print("[Ollama] Installation complete.")
-
-    # Ensure the server process is running, then wait for it to be ready
+    print(f"[Ollama] Found: {version}")
     _start_ollama_service()
-    if not _wait_for_ollama(timeout_s=30):
-        print("\nError: Ollama installed but server did not respond within 30 seconds.")
-        print("Try running 'ollama serve' manually in another terminal.")
-        sys.exit(1)
+    if not _wait_for_ollama(timeout_s=15):
+        print("\nWarning: Ollama service did not respond within 15 seconds. Booting backend & frontend...")
+        return
+
+
 
 
 

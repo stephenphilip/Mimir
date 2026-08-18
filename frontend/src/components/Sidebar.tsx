@@ -248,6 +248,8 @@ export function Sidebar({
                                 onSelectChat(c.id);
                                 onNavigate("chats");
                               }}
+                              onNewChat={onNewChat}
+                              onFocusChatSearch={onFocusChatSearch}
                               onDelete={() => onDeleteChat(c.id)}
                               onPin={() => onPinChat(c.id)}
                               onArchive={() => onArchiveChat(c.id)}

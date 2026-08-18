@@ -17,6 +17,7 @@ interface Props {
   onPromptStudioDefault: (v: boolean) => void;
   onDeveloperToolsEnabled: (v: boolean) => void;
   onShowRuntimeTaskManager: (v: boolean) => void;
+  onLaunchOnboarding?: () => void;
   onSave: (e: FormEvent) => void;
   saved?: boolean;
 }
@@ -38,6 +39,7 @@ export function SettingsPanel({
   onPromptStudioDefault,
   onDeveloperToolsEnabled,
   onShowRuntimeTaskManager,
+  onLaunchOnboarding,
   onSave,
   saved,
 }: Props) {
@@ -115,6 +117,22 @@ export function SettingsPanel({
             <span className="toggle-label">Enable Prompt Studio automatically</span>
           </div>
         </label>
+
+        <div className="settings-sep" />
+
+        <div className="field">
+          <span>Setup & Onboarding</span>
+          <div className="toggle-row" style={{ marginTop: "4px" }}>
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={onLaunchOnboarding}
+              style={{ padding: "6px 14px", fontSize: "12px" }}
+            >
+              🚀 Launch Onboarding & Setup Wizard
+            </button>
+          </div>
+        </div>
 
         <div className="settings-sep" />
 

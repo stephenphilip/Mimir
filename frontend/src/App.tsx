@@ -15,6 +15,7 @@ import { RuntimeDashboardView } from "./components/RuntimeDashboardView";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { Sidebar } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
+import { OnboardingWizard } from "./components/OnboardingWizard";
 import type {
   AttachedFile,
   Conversation,
@@ -66,6 +67,7 @@ export default function App() {
   const [showCreateProjectModal, setShowCreateProjectModal] = useState(false);
   const [newProjectName, setNewProjectName] = useState("");
   const [settingsSaved, setSettingsSaved] = useState(false);
+  const [isOnboarding, setIsOnboarding] = useState(false);
 
   const persistWorkspace = (next: WorkspaceState) => {
     setWorkspace(next);
@@ -217,6 +219,20 @@ export default function App() {
     const id = window.setInterval(() => void fetchSystemStatus(), 5000);
     return () => window.clearInterval(id);
   }, [fetchConversations, fetchSystemStatus, fetchSettings, fetchWorkspaces]);
+
+  useEffect(() => {
+    const checkOllamaOnboarding = async () => {
+      try {
+        const res = await api.getOllamaStatus();
+        if (!res.installed || !res.running || !res.default_model_installed) {
+          setIsOnboarding(true);
+        }
+      } catch (err) {
+        console.error("Failed to check onboarding status", err);
+      }
+    };
+    void checkOllamaOnboarding();
+  }, []);
 
   useEffect(() => {
     if (activeConvId && view === "chats") {
@@ -663,6 +679,19 @@ export default function App() {
   const showHomeComposer = false;
   const showChatComposer = view === "chats";
 
+  if (isOnboarding) {
+    return (
+      <OnboardingWizard
+        onComplete={() => {
+          setIsOnboarding(false);
+          void fetchSystemStatus();
+          void fetchConversations();
+          void fetchWorkspaces();
+        }}
+      />
+    );
+  }
+
   return (
     <div className={`app-shell theme-${theme}`}>
       <div className="ambient-glow" aria-hidden="true" />
@@ -803,6 +832,7 @@ export default function App() {
               }}
               onDeveloperToolsEnabled={setDeveloperToolsEnabled}
               onShowRuntimeTaskManager={(v) => setShowRuntimeTaskManager(v)}
+              onLaunchOnboarding={() => setIsOnboarding(true)}
               onSave={(e) => void saveSettings(e)}
               saved={settingsSaved}
             />

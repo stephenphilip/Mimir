@@ -419,6 +419,53 @@ def get_system_status(db: Session = Depends(get_db)):
     }
 
 
+# Real onboarding setup service integration
+from .services.setup_service import SetupService
+
+@app.get("/api/system/ollama-status")
+def get_ollama_status_endpoint():
+    settings = get_settings()
+    svc = SetupService(ollama_url=settings.ollama_url)
+    return svc.get_ollama_status()
+
+@app.post("/api/system/setup/auto-setup")
+def auto_setup_endpoint():
+    settings = get_settings()
+    svc = SetupService(ollama_url=settings.ollama_url)
+    svc.start_auto_setup()
+    return {"status": "started"}
+
+@app.post("/api/system/setup/install-ollama")
+def install_ollama_endpoint():
+    settings = get_settings()
+    svc = SetupService(ollama_url=settings.ollama_url)
+    svc.start_install_ollama()
+    return {"status": "started"}
+
+@app.post("/api/system/setup/start-service")
+def start_service_endpoint():
+    settings = get_settings()
+    svc = SetupService(ollama_url=settings.ollama_url)
+    ok = svc.start_service()
+    if ok:
+        return {"status": "success"}
+    else:
+        return {"status": "failed", "error": "Ollama service failed to start"}
+
+@app.post("/api/system/setup/pull-model")
+def pull_model_endpoint():
+    settings = get_settings()
+    svc = SetupService(ollama_url=settings.ollama_url)
+    svc.start_pull_model()
+    return {"status": "started"}
+
+@app.get("/api/system/setup/progress")
+def get_setup_progress_endpoint():
+    settings = get_settings()
+    svc = SetupService(ollama_url=settings.ollama_url)
+    return svc.get_setup_progress()
+
+
 @app.get("/artifacts/{filename}")
 def get_artifact(filename: str):
     """Serve generated file downloads (Excel sheets, CSVs, charts)."""

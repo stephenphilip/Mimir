@@ -10,7 +10,7 @@ from typing import Iterable, List, Optional
 from .paths import detect_repo_root
 
 # Packages required for spreadsheet/PDF/chart generation in chat
-EXECUTION_PACKAGES = ("reportlab", "fpdf", "pandas", "openpyxl", "matplotlib", "numpy")
+EXECUTION_PACKAGES = ("reportlab", "pandas", "openpyxl", "matplotlib", "numpy")
 
 
 def python_candidates(repo_root: Optional[Path] = None) -> List[Path]:
@@ -48,12 +48,12 @@ def resolve_python_executable(
     *,
     repo_root: Optional[Path] = None,
     prefer_with_packages: bool = True,
-    required_module: str = "fpdf",
+    required_module: str = "reportlab",
 ) -> Path:
     """
     Pick the best Python for subprocess execution.
 
-    Prefers an existing venv that can import execution packages (fpdf, etc.).
+    Prefers an existing venv that can import execution packages (reportlab, etc.).
     Falls back to any existing candidate, then sys.executable.
     """
     import os
@@ -105,7 +105,7 @@ def ensure_execution_packages(python: Path, packages: Iterable[str] = EXECUTION_
     """
     installed: List[str] = []
     pip_map = {
-        "fpdf": "fpdf2",
+        "reportlab": "reportlab",
         "pandas": "pandas",
         "openpyxl": "openpyxl",
         "matplotlib": "matplotlib",

@@ -1,3 +1,5 @@
+from contextlib import asynccontextmanager
+import os
 import uuid
 from typing import Optional, Generator
 
@@ -51,14 +53,101 @@ from .api.platform import router as platform_router
 from .creator.factory import build_creator_engine
 
 # Architectural decision: do NOT init DB or contact Ollama at import time.
-# Config is imported above (cheap); dirs/DB/plugins load in startup_event.
+# Config is imported above (cheap); dirs/DB/plugins load in lifespan.
 
-app = FastAPI(title="AI-Native Personal Assistant Platform")
+
+def startup_event():
+    """
+    Fast startup path:
+    - configuration (already loaded via imports)
+    - ensure directories
+    - DB schema/seed only when needed for local metadata
+    - installed model metadata from SQLite (no Ollama)
+    - plugin manifest metadata (JSON / builtins, no code import)
+    Never downloads or preloads models.
+    """
+    settings = get_settings()
+    runtime = get_runtime()
+
+    # Schema + seed so we can read local installed_models rows
+    ensure_db_ready()
+
+    db = SessionLocal()
+    try:
+        model_repo = SQLiteModelRepository(db)
+        setting_repo = SQLiteSettingRepository(db)
+        catalog_repo = SQLiteModelCatalogRepository(db)
+        ms = ModelService(
+            model_repo,
+            setting_repo,
+            catalog_repo=catalog_repo,
+            ollama_url=settings.ollama_url,
+        )
+        runtime.bind_model_service(ms)
+
+        # Optional legacy preload — disabled by default (feature flag)
+        if settings.enable_startup_model_preload:
+            ms.preload_first_run_models()
+        if settings.enable_startup_ollama_sync:
+            ms.sync_models_to_db()
+
+        runtime.start()
+    finally:
+        db.close()
+        # Drop request-scoped service; rebound per request that needs Ollama
+        runtime.bind_model_service(None)
+
+
+def shutdown_event():
+    """Best-effort idle cleanup. Ollama unload only if a service can be bound."""
+    settings = get_settings()
+    if not settings.enable_idle_model_unload:
+        return
+
+    ensure_db_ready()
+    db = SessionLocal()
+    try:
+        runtime = get_runtime()
+        model_repo = SQLiteModelRepository(db)
+        setting_repo = SQLiteSettingRepository(db)
+        ms = ModelService(model_repo, setting_repo, ollama_url=settings.ollama_url)
+        runtime.bind_model_service(ms)
+        runtime.unload_other_models(None)
+    except Exception:
+        pass
+    finally:
+        db.close()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    startup_event()
+    try:
+        yield
+    finally:
+        shutdown_event()
+
+
+app = FastAPI(title="AI-Native Personal Assistant Platform", lifespan=lifespan)
 app.include_router(platform_router)
+
+cors_origins_env = os.environ.get("MIMIR_CORS_ORIGINS", "")
+cors_origins = (
+    [o.strip() for o in cors_origins_env.split(",") if o.strip()]
+    if cors_origins_env
+    else [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:4173",
+        "http://127.0.0.1:4173",
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+    ]
+)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # For local development simplicity
+    allow_origins=cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -124,71 +213,6 @@ def root():
 </html>"""
 
 
-@app.on_event("startup")
-def startup_event():
-    """
-    Fast startup path:
-    - configuration (already loaded via imports)
-    - ensure directories
-    - DB schema/seed only when needed for local metadata
-    - installed model metadata from SQLite (no Ollama)
-    - plugin manifest metadata (JSON / builtins, no code import)
-    Never downloads or preloads models.
-    """
-    settings = get_settings()
-    runtime = get_runtime()
-
-    # Schema + seed so we can read local installed_models rows
-    ensure_db_ready()
-
-    db = SessionLocal()
-    try:
-        model_repo = SQLiteModelRepository(db)
-        setting_repo = SQLiteSettingRepository(db)
-        catalog_repo = SQLiteModelCatalogRepository(db)
-        ms = ModelService(
-            model_repo,
-            setting_repo,
-            catalog_repo=catalog_repo,
-            ollama_url=settings.ollama_url,
-        )
-        runtime.bind_model_service(ms)
-
-        # Optional legacy preload — disabled by default (feature flag)
-        if settings.enable_startup_model_preload:
-            ms.preload_first_run_models()
-        if settings.enable_startup_ollama_sync:
-            ms.sync_models_to_db()
-
-        runtime.start()
-    finally:
-        db.close()
-        # Drop request-scoped service; rebound per request that needs Ollama
-        runtime.bind_model_service(None)
-
-
-@app.on_event("shutdown")
-def shutdown_event():
-    """Best-effort idle cleanup. Ollama unload only if a service can be bound."""
-    settings = get_settings()
-    if not settings.enable_idle_model_unload:
-        return
-
-    ensure_db_ready()
-    db = SessionLocal()
-    try:
-        runtime = get_runtime()
-        model_repo = SQLiteModelRepository(db)
-        setting_repo = SQLiteSettingRepository(db)
-        ms = ModelService(model_repo, setting_repo, ollama_url=settings.ollama_url)
-        runtime.bind_model_service(ms)
-        runtime.unload_other_models(None)
-    except Exception:
-        pass
-    finally:
-        db.close()
-
-
 class ChatRequest(BaseModel):
     conversation_id: str
     prompt: str
@@ -203,6 +227,8 @@ class SettingsUpdate(BaseModel):
     prompt_studio_default: Optional[str] = None
     developer_tools_enabled: Optional[str] = None
     show_runtime_task_manager: Optional[str] = None
+    ollama_keep_alive: Optional[str] = None
+    background_memory_enabled: Optional[str] = None
 
 
 def stream_with_cleanup(generator, db: Session, conv_id: str = None, runtime = None):
@@ -227,14 +253,22 @@ def stream_with_cleanup(generator, db: Session, conv_id: str = None, runtime = N
                     SQLiteEpisodicRepository,
                     SQLiteEntityRepository,
                     SQLiteModelRepository,
+                    SQLiteSemanticRepository,
+                    SQLiteSettingRepository,
                 )
                 from app.providers.ollama_provider import OllamaProvider
 
                 bg_db = SessionLocal()
                 try:
+                    setting_repo = SQLiteSettingRepository(bg_db)
+                    bg_enabled = (setting_repo.get_by_key("background_memory_enabled") or "true").strip().lower()
+                    if bg_enabled in ("false", "0", "no", "off"):
+                        return
+
                     conv_repo = SQLiteConversationRepository(bg_db)
                     episodic_repo = SQLiteEpisodicRepository(bg_db)
                     entity_repo = SQLiteEntityRepository(bg_db)
+                    semantic_repo = SQLiteSemanticRepository(bg_db)
                     model_repo = SQLiteModelRepository(bg_db)
                     installed = [
                         m.name for m in model_repo.get_all_installed() if m.status == "installed"
@@ -242,13 +276,32 @@ def stream_with_cleanup(generator, db: Session, conv_id: str = None, runtime = N
                     if not installed:
                         return
                     bg_model = "llama3.2:1b" if "llama3.2:1b" in installed else installed[0]
-                    provider = OllamaProvider()
+                    keep_alive = setting_repo.get_by_key("ollama_keep_alive") or "15m"
+                    provider = OllamaProvider(keep_alive=keep_alive)
 
                     summarizer = SummarizerAgent(conv_repo, episodic_repo, provider, model=bg_model)
                     extractor = EntityExtractorAgent(conv_repo, entity_repo, provider, model=bg_model)
 
                     try:
-                        summarizer.summarize_conversation(cid)
+                        ep = summarizer.summarize_conversation(cid)
+                        summary_text = getattr(ep, "summary", None) or (ep if isinstance(ep, str) else None)
+                        if summary_text and str(summary_text).strip():
+                            conv_row = conv_repo.get_by_id(cid)
+                            ws_id = getattr(conv_row, "workspace_id", None) if conv_row else None
+                            source_id = f"conv:{cid}"
+                            semantic_repo.delete_by_source(source_id)
+                            emb = None
+                            try:
+                                emb = provider.get_embeddings(str(summary_text))
+                            except Exception:
+                                emb = None
+                            semantic_repo.save(
+                                user_id=1,
+                                content=str(summary_text).strip(),
+                                source_id=source_id,
+                                workspace_id=ws_id,
+                                embedding=emb,
+                            )
                     except Exception as exc:
                         print(f"[Background] Summarizer failed for {cid}: {exc}")
                     try:
@@ -331,6 +384,8 @@ def get_conversations(db: Session = Depends(get_db)):
         "updated_at": c.updated_at,
         "project_id": c.project_id,
         "workspace_id": c.workspace_id,
+        "is_pinned": bool(getattr(c, "is_pinned", False)),
+        "is_archived": bool(getattr(c, "is_archived", False)),
     } for c in convs]
 
 
@@ -352,6 +407,8 @@ def create_conversation(
         "title": conv.title,
         "project_id": conv.project_id,
         "workspace_id": conv.workspace_id,
+        "is_pinned": bool(getattr(conv, "is_pinned", False)),
+        "is_archived": bool(getattr(conv, "is_archived", False)),
     }
 
 
@@ -362,6 +419,30 @@ def update_conversation_project(conv_id: str, project_id: Optional[str] = None, 
     conv_repo = SQLiteConversationRepository(db)
     conv_repo.update_project(conv_id, project_id)
     return {"status": "success"}
+
+
+class ConversationFlagsUpdate(BaseModel):
+    is_pinned: Optional[bool] = None
+    is_archived: Optional[bool] = None
+    title: Optional[str] = None
+
+
+@app.post("/api/conversations/{conv_id}/flags")
+def update_conversation_flags(conv_id: str, body: ConversationFlagsUpdate, db: Session = Depends(get_db)):
+    conv_repo = SQLiteConversationRepository(db)
+    row = conv_repo.get_by_id(conv_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    conv_repo.update_flags(conv_id, is_pinned=body.is_pinned, is_archived=body.is_archived)
+    if body.title is not None and body.title.strip():
+        row.title = body.title.strip()
+        db.commit()
+    return {
+        "status": "success",
+        "is_pinned": bool(getattr(row, "is_pinned", False)),
+        "is_archived": bool(getattr(row, "is_archived", False)),
+        "title": row.title,
+    }
 
 
 @app.delete("/api/conversations/{conv_id}")
@@ -414,7 +495,7 @@ def get_settings_api(db: Session = Depends(get_db)):
 @app.post("/api/settings")
 def update_settings(settings: SettingsUpdate, db: Session = Depends(get_db)):
     setting_repo = SQLiteSettingRepository(db)
-    for key, val in settings.dict().items():
+    for key, val in settings.model_dump().items():
         if val is None:
             continue
         setting_repo.save(key, str(val))

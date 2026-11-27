@@ -8,6 +8,8 @@ interface Props {
   promptStudioDefault: boolean;
   developerToolsEnabled: boolean;
   showRuntimeTaskManager: boolean;
+  ollamaKeepAlive: string;
+  backgroundMemoryEnabled: boolean;
   isSaving?: boolean;
   saveMessage?: string | null;
   onUserName: (v: string) => void;
@@ -17,6 +19,8 @@ interface Props {
   onPromptStudioDefault: (v: boolean) => void;
   onDeveloperToolsEnabled: (v: boolean) => void;
   onShowRuntimeTaskManager: (v: boolean) => void;
+  onOllamaKeepAlive: (v: string) => void;
+  onBackgroundMemoryEnabled: (v: boolean) => void;
   onSave: (e: FormEvent) => void;
   saved?: boolean;
 }
@@ -29,6 +33,8 @@ export function SettingsPanel({
   promptStudioDefault,
   developerToolsEnabled,
   showRuntimeTaskManager,
+  ollamaKeepAlive,
+  backgroundMemoryEnabled,
   isSaving = false,
   saveMessage = null,
   onUserName,
@@ -38,6 +44,8 @@ export function SettingsPanel({
   onPromptStudioDefault,
   onDeveloperToolsEnabled,
   onShowRuntimeTaskManager,
+  onOllamaKeepAlive,
+  onBackgroundMemoryEnabled,
   onSave,
   saved,
 }: Props) {
@@ -113,6 +121,36 @@ export function SettingsPanel({
               onChange={(e) => onPromptStudioDefault(e.target.checked)}
             />
             <span className="toggle-label">Enable Prompt Studio automatically</span>
+          </div>
+        </label>
+
+        <div className="settings-sep" />
+
+        <label className="field">
+          <span>Model unload timer (thermal control)</span>
+          <select
+            value={ollamaKeepAlive}
+            onChange={(e) => onOllamaKeepAlive(e.target.value)}
+          >
+            <option value="0">Unload immediately (coolest laptop)</option>
+            <option value="5m">Keep loaded 5 minutes</option>
+            <option value="15m">Keep loaded 15 minutes (balanced)</option>
+            <option value="60m">Keep loaded 1 hour</option>
+            <option value="-1">Keep loaded always (fastest, warmer)</option>
+          </select>
+        </label>
+
+        <label className="field">
+          <span>Background semantic memory</span>
+          <div className="toggle-row">
+            <input
+              type="checkbox"
+              checked={backgroundMemoryEnabled}
+              onChange={(e) => onBackgroundMemoryEnabled(e.target.checked)}
+            />
+            <span className="toggle-label">
+              Summarize chats and extract entities in the background after replies
+            </span>
           </div>
         </label>
 

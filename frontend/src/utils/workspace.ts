@@ -51,9 +51,9 @@ export function enrichConversations(
   return conversations.map((c) => ({
     ...c,
     title: ws.titleOverrides[c.id] || c.title,
-    pinned: ws.pinned.includes(c.id),
-    archived: ws.archived.includes(c.id),
-    project_id: ws.projectByChat[c.id],
+    pinned: c.is_pinned ?? ws.pinned.includes(c.id),
+    archived: c.is_archived ?? ws.archived.includes(c.id),
+    project_id: c.project_id ?? ws.projectByChat[c.id],
   }));
 }
 

@@ -10,15 +10,18 @@ from ..interfaces.repositories import (
     ISettingRepository,
     IModelCatalogRepository,
     IEpisodicRepository,
-    IEntityRepository
+    IEntityRepository,
+    ISemanticRepository,
 )
 from ..interfaces.workspaces import IWorkspaceRepository, IFileRepository
+import json
+import math
 import re
 
 from ..db import (
     Conversation, Message, Memory, InstalledModel, Download, GeneratedArtifact,
     Setting, User, ExecutionHistory, Workspace, ManagedFile, ModelCatalog,
-    EpisodicMemory, EntityMemory, WorkingMemoryLog,
+    EpisodicMemory, EntityMemory, WorkingMemoryLog, Project, SemanticMemoryRecord,
 )
 
 def is_correction(content: str) -> bool:
@@ -120,6 +123,23 @@ class SQLiteConversationRepository(IConversationRepository):
         if conv:
             conv.title = title
             self.db.commit()
+
+    def update_flags(
+        self,
+        conv_id: str,
+        is_pinned: Optional[bool] = None,
+        is_archived: Optional[bool] = None,
+    ) -> Optional[Conversation]:
+        conv = self.get_by_id(conv_id)
+        if not conv:
+            return None
+        if is_pinned is not None:
+            conv.is_pinned = 1 if is_pinned else 0
+        if is_archived is not None:
+            conv.is_archived = 1 if is_archived else 0
+        self.db.commit()
+        self.db.refresh(conv)
+        return conv
 
     def get_messages(self, conv_id: str, limit: Optional[int] = None) -> List[Message]:
         query = (
@@ -750,3 +770,137 @@ class SQLiteEntityRepository(IEntityRepository):
         self.db.commit()
         self.db.refresh(entity)
         return entity
+
+
+class SQLiteProjectRepository:
+    def __init__(self, db: Session):
+        self.db = db
+
+    def get_all(self) -> List[Project]:
+        return self.db.query(Project).order_by(Project.created_at.asc()).all()
+
+    def get_by_id(self, project_id: str) -> Optional[Project]:
+        return self.db.query(Project).filter(Project.id == project_id).first()
+
+    def create(self, project_id: str, name: str, path: Optional[str] = None) -> Project:
+        existing = self.get_by_id(project_id)
+        if existing:
+            existing.name = name
+            self.db.commit()
+            self.db.refresh(existing)
+            return existing
+        proj = Project(id=project_id, name=name, path=path)
+        self.db.add(proj)
+        self.db.commit()
+        self.db.refresh(proj)
+        return proj
+
+    def rename(self, project_id: str, name: str) -> Optional[Project]:
+        proj = self.get_by_id(project_id)
+        if not proj:
+            return None
+        proj.name = name
+        proj.updated_at = datetime.utcnow()
+        self.db.commit()
+        self.db.refresh(proj)
+        return proj
+
+    def delete(self, project_id: str) -> bool:
+        proj = self.get_by_id(project_id)
+        if not proj:
+            return False
+        self.db.query(Conversation).filter(Conversation.project_id == project_id).update(
+            {Conversation.project_id: None}, synchronize_session=False
+        )
+        self.db.delete(proj)
+        self.db.commit()
+        return True
+
+
+def _cosine_similarity(a: List[float], b: List[float]) -> float:
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    if na == 0.0 or nb == 0.0:
+        return 0.0
+    return dot / (na * nb)
+
+
+class SQLiteSemanticRepository(ISemanticRepository):
+    def __init__(self, db: Session):
+        self.db = db
+
+    def save(
+        self,
+        user_id: int,
+        content: str,
+        source_id: Optional[str] = None,
+        workspace_id: Optional[str] = None,
+        embedding: Optional[List[float]] = None,
+    ) -> SemanticMemoryRecord:
+        valid_ws = (
+            workspace_id
+            if workspace_id and self.db.query(Workspace.id).filter(Workspace.id == workspace_id).first()
+            else None
+        )
+        row = SemanticMemoryRecord(
+            user_id=user_id,
+            workspace_id=valid_ws,
+            source_id=source_id,
+            content=content,
+            embedding_json=json.dumps(embedding) if embedding else None,
+        )
+        self.db.add(row)
+        self.db.commit()
+        self.db.refresh(row)
+        return row
+
+    def delete_by_source(self, source_id: str) -> int:
+        deleted = (
+            self.db.query(SemanticMemoryRecord)
+            .filter(SemanticMemoryRecord.source_id == source_id)
+            .delete(synchronize_session=False)
+        )
+        self.db.commit()
+        return deleted
+
+    def search(
+        self,
+        user_id: int,
+        query: str,
+        limit: int = 5,
+        query_embedding: Optional[List[float]] = None,
+        workspace_id: Optional[str] = None,
+    ) -> List[SemanticMemoryRecord]:
+        q = self.db.query(SemanticMemoryRecord).filter(SemanticMemoryRecord.user_id == user_id)
+        if workspace_id:
+            q = q.filter(
+                (SemanticMemoryRecord.workspace_id == workspace_id)
+                | (SemanticMemoryRecord.workspace_id.is_(None))
+            )
+        rows = q.order_by(SemanticMemoryRecord.created_at.desc()).limit(250).all()
+        if not rows:
+            return []
+
+        tokens = {t for t in re.findall(r"\w{3,}", (query or "").lower())}
+        scored: List[tuple[float, SemanticMemoryRecord]] = []
+        for row in rows:
+            score = 0.0
+            if query_embedding and row.embedding_json:
+                try:
+                    emb = json.loads(row.embedding_json)
+                    score = _cosine_similarity(query_embedding, emb)
+                except Exception:
+                    score = 0.0
+            if tokens:
+                row_tokens = set(re.findall(r"\w{3,}", (row.content or "").lower()))
+                overlap = len(tokens & row_tokens)
+                if overlap > 0:
+                    score = max(score, overlap / max(1, len(tokens)))
+            if score > 0.0:
+                scored.append((score, row))
+
+        scored.sort(key=lambda item: item[0], reverse=True)
+        return [r for _, r in scored[:limit]]

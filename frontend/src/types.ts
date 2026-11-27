@@ -14,8 +14,17 @@ export interface Conversation {
   updated_at: string;
   pinned?: boolean;
   archived?: boolean;
+  is_pinned?: boolean;
+  is_archived?: boolean;
   project_id?: string;
   workspace_id?: string;
+}
+
+export interface ProjectItem {
+  id: string;
+  name: string;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface Artifact {

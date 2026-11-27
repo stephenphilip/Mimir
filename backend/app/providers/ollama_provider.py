@@ -6,8 +6,9 @@ from ..interfaces.providers import IProvider
 
 
 class OllamaProvider(IProvider):
-    def __init__(self, base_url: str = "http://localhost:11434"):
+    def __init__(self, base_url: str = "http://localhost:11434", keep_alive: str = "15m"):
         self.base_url = base_url
+        self.keep_alive = keep_alive
 
     def generate_stream(self, model: str, prompt: str, system_prompt: Optional[str] = None) -> Generator[str, None, None]:
         url = f"{self.base_url}/api/generate"
@@ -15,8 +16,8 @@ class OllamaProvider(IProvider):
             "model": model,
             "prompt": prompt,
             "stream": True,
-            # Keep model warm between turns — major latency win on CPU
-            "keep_alive": "30m",
+            # Keep model warm between turns — configurable for laptop thermal control
+            "keep_alive": self.keep_alive,
             "options": {
                 # Bound runaway generations without cutting normal Excel/code replies
                 "num_predict": 3072,
@@ -59,7 +60,7 @@ class OllamaProvider(IProvider):
             "model": model,
             "prompt": prompt,
             "stream": False,
-            "keep_alive": "30m",
+            "keep_alive": self.keep_alive,
             "options": {
                 "num_predict": 3072,
                 "temperature": 0.35,
@@ -78,7 +79,34 @@ class OllamaProvider(IProvider):
             return "Error connecting to Ollama: {}".format(str(e))
 
     def get_embeddings(self, text: str, model: Optional[str] = None) -> List[float]:
-        raise NotImplementedError("Embeddings generation is not supported in the MVP Ollama provider.")
+        """Generate vector embeddings using Ollama /api/embed (or /api/embeddings fallback)."""
+        embed_model = model or "nomic-embed-text"
+        try:
+            resp = requests.post(
+                f"{self.base_url}/api/embed",
+                json={"model": embed_model, "input": text},
+                timeout=(5, 30),
+            )
+            if resp.status_code == 200:
+                embs = resp.json().get("embeddings") or []
+                if embs and isinstance(embs[0], list):
+                    return [float(x) for x in embs[0]]
+        except Exception:
+            pass
+
+        try:
+            resp = requests.post(
+                f"{self.base_url}/api/embeddings",
+                json={"model": embed_model, "prompt": text},
+                timeout=(5, 30),
+            )
+            if resp.status_code == 200:
+                emb = resp.json().get("embedding") or []
+                if emb:
+                    return [float(x) for x in emb]
+        except Exception:
+            pass
+        return []
 
     def generate_vision(
         self,
@@ -102,7 +130,7 @@ class OllamaProvider(IProvider):
             "prompt": prompt,
             "stream": False,
             "format": "json",
-            "keep_alive": "30m",
+            "keep_alive": self.keep_alive,
             "options": {
                 "num_predict": 1024,
                 "temperature": 0.1,

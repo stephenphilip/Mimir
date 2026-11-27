@@ -16,10 +16,12 @@ from ..repositories.sqlite_repositories import (
     SQLiteArtifactRepository,
     SQLiteFileRepository,
     SQLiteModelRepository,
+    SQLiteProjectRepository,
     SQLiteSettingRepository,
     SQLiteWorkspaceRepository,
 )
 from ..services.file_manager_service import FileManagerService
+from ..services.model_service import ModelService
 from ..services.prompt_studio_service import PromptStudioService
 from ..services.workspace_service import WorkspaceService
 from config.paths import get_paths
@@ -371,3 +373,85 @@ def vision_analyze(file_id: str = Query(...), db: Session = Depends(get_db)):
     if not result.get("success"):
         raise HTTPException(status_code=400, detail=result.get("error", "Vision analysis failed"))
     return result
+
+
+class ProjectCreateRequest(BaseModel):
+    name: str
+    id: Optional[str] = None
+
+
+class ProjectRenameRequest(BaseModel):
+    name: str
+
+
+def _serialize_project(project) -> dict:
+    return {
+        "id": project.id,
+        "name": project.name,
+        "created_at": project.created_at.isoformat() if getattr(project, "created_at", None) else None,
+        "updated_at": project.updated_at.isoformat() if getattr(project, "updated_at", None) else None,
+    }
+
+
+@router.get("/projects")
+def list_projects(db: Session = Depends(get_db)):
+    repo = SQLiteProjectRepository(db)
+    return [_serialize_project(p) for p in repo.get_all()]
+
+
+@router.post("/projects")
+def create_project(body: ProjectCreateRequest, db: Session = Depends(get_db)):
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Project name is required")
+    repo = SQLiteProjectRepository(db)
+    project_id = (body.id or "").strip() or str(uuid.uuid4())
+    existing = repo.get_by_id(project_id)
+    if existing:
+        return _serialize_project(existing)
+    return _serialize_project(repo.create(project_id=project_id, name=name))
+
+
+@router.patch("/projects/{project_id}")
+def rename_project(project_id: str, body: ProjectRenameRequest, db: Session = Depends(get_db)):
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Project name is required")
+    repo = SQLiteProjectRepository(db)
+    updated = repo.rename(project_id, name)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return _serialize_project(updated)
+
+
+@router.delete("/projects/{project_id}")
+def delete_project(project_id: str, db: Session = Depends(get_db)):
+    repo = SQLiteProjectRepository(db)
+    if not repo.delete(project_id):
+        raise HTTPException(status_code=404, detail="Project not found")
+    return {"status": "deleted", "id": project_id}
+
+
+class ModelPullRequest(BaseModel):
+    model_name: str
+
+
+@router.post("/models/pull")
+def pull_model(body: ModelPullRequest, db: Session = Depends(get_db)):
+    model_name = body.model_name.strip()
+    if not model_name:
+        raise HTTPException(status_code=400, detail="Model name is required")
+    ms = ModelService(SQLiteModelRepository(db), SQLiteSettingRepository(db))
+    ms.trigger_background_download(model_name)
+    return {"status": "queued", "model_name": model_name}
+
+
+@router.delete("/models/{model_name:path}")
+def delete_model(model_name: str, db: Session = Depends(get_db)):
+    ms = ModelService(SQLiteModelRepository(db), SQLiteSettingRepository(db))
+    try:
+        return ms.delete_model(model_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))

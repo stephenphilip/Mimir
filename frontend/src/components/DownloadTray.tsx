@@ -42,7 +42,7 @@ export function DownloadTray({ downloads, live = {} }: Props) {
     if (items.some((d) => d.status === "downloading" || d.status === "pending")) {
       setCollapsed(false);
     }
-  }, [items.length]);
+  }, [items]);
 
   if (items.length === 0) return null;
 

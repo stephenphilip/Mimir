@@ -41,7 +41,7 @@ class PythonTool(ITool):
         return (
             "Execute arbitrary python code. Use this for data processing, math, audio/file generation, or any logic. "
             "AVAILABLE PACKAGES ONLY: Python standard library (including wave, struct, math, random, json, csv, sqlite3, pathlib) "
-            "and pre-installed packages: numpy, pandas, matplotlib, seaborn, openpyxl, reportlab, fpdf, python-docx, PIL (Pillow), pypdf. "
+            "and pre-installed packages: numpy, pandas, matplotlib, seaborn, openpyxl, reportlab, python-docx, PIL (Pillow), pypdf. "
             "Do NOT import unavailable third-party packages such as soundfile, pyaudio, pydub, scipy, pygame, or cv2; "
             "use the standard library (for example, use built-in 'wave' + 'struct' or 'numpy' for audio/WAV files). "
             "IMPORTANT: If the user asks to create or generate a file (like Excel/spreadsheet, CSV, PDF, WAV, or image), your python script MUST write/save the file to the current directory "
@@ -166,7 +166,11 @@ class PythonTool(ITool):
         assistant_message_id = context.execution_metadata.get("assistant_message_id")
         workspace_id = context.execution_metadata.get("workspace_id")
 
+        from app.creator.artifact_validator import ArtifactValidator
         from app.creator.mime import mime_for_filename
+
+        validator = ArtifactValidator(Path(self.artifacts_dir))
+        validation_errors: list[str] = []
 
         for file_name in new_files:
             file_path = os.path.join(self.artifacts_dir, file_name)
@@ -174,6 +178,11 @@ class PythonTool(ITool):
             file_type = ext.lower().replace(".", "")
             file_size = os.path.getsize(file_path)
             if file_size <= 0:
+                continue
+
+            validation = validator.validate(file_path, file_type)
+            if not validation.valid:
+                validation_errors.append(f"{file_name}: {'; '.join(validation.errors)}")
                 continue
 
             # Create artifact using repository
@@ -184,9 +193,10 @@ class PythonTool(ITool):
                 file_type=file_type,
                 file_size=file_size,
                 artifact_uuid=str(uuid.uuid4()),
-                mime_type=mime_for_filename(file_name),
+                mime_type=validation.mime_type or mime_for_filename(file_name),
                 provider="python_execution",
                 workspace_id=workspace_id,
+                thumbnail_path=validation.thumbnail_path,
                 model_name=context.selected_model,
                 validation_status="passed",
             )
@@ -205,8 +215,11 @@ class PythonTool(ITool):
             artifacts_records.append(artifact_dict)
             context.generated_artifacts.append(artifact_dict)
 
+        if validation_errors:
+            stderr_content = (stderr_content + "\n" + "\n".join(validation_errors)).strip()
+
         result = {
-            "success": exit_code == 0,
+            "success": exit_code == 0 and not validation_errors,
             "stdout": stdout_content,
             "stderr": stderr_content,
             "exit_code": exit_code,

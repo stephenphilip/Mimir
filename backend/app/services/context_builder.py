@@ -101,7 +101,14 @@ class ContextBuilder(IContextBuilder):
         
         entity_mem = self.memory_manager.get_entity_memory(user_id)
         episodic_mem = self.memory_manager.get_episodic_memory(user_id)
-        semantic_mem = self.memory_manager.get_semantic_memory(user_id, query=context.prompt)
+        try:
+            semantic_mem = self.memory_manager.get_semantic_memory(
+                user_id,
+                query=context.prompt,
+                workspace_id=context.execution_metadata.get("workspace_id"),
+            )
+        except TypeError:
+            semantic_mem = self.memory_manager.get_semantic_memory(user_id, query=context.prompt)
         
         # Populate context objects for downstream use
         context.user = entity_mem.profile
@@ -173,7 +180,7 @@ class ContextBuilder(IContextBuilder):
                 "If the user asks you to create or generate a file (such as a PDF, Excel sheet, CSV, Word doc, chart, etc.):\n"
                 "1. PLAN FIRST: Write a brief, numbered task list of the steps you will take.\n"
                 "2. CREATE CONTENT: Write out the full content or table data directly in your response text so the user can read it.\n"
-                "3. COMPILE CODE AND SAVE TO DISK: You MUST call the 'Python Executor' tool with code that actually saves/writes the file to disk (e.g. df.to_excel('multiples.xlsx', index=False) for Excel, df.to_csv('data.csv', index=False) for CSV, pdf.output('story.pdf') for PDF). Do NOT just print the data or use print(df). The file MUST be physically saved/written to disk by the Python script to be delivered to the user.\n"
+                "3. COMPILE CODE AND SAVE TO DISK: You MUST call the 'Python Executor' tool with code that actually saves/writes the file to disk (e.g. df.to_excel('multiples.xlsx', index=False) for Excel, df.to_csv('data.csv', index=False) for CSV, or ReportLab/PDFEngine writing 'story.pdf' for PDF). Do NOT just print the data or use print(df). The file MUST be physically saved/written to disk by the Python script to be delivered to the user.\n"
                 "4. CONFIRM SUCCESS: Print a short confirmation message stating the exact filename created."
             )
         elif workflow == "image":
@@ -209,6 +216,9 @@ class ContextBuilder(IContextBuilder):
         if hasattr(context, "working_memory") and context.working_memory:
             system_builder.add_section(PromptSection.WORKING_MEMORY, context.working_memory.format_for_prompt(), title="Working Memory (Current Task State)")
         system_builder.add_section(PromptSection.EPISODIC_MEMORY, episodic_mem.format_for_prompt(), title="Past Session Summaries")
+        semantic_block = semantic_mem.format_for_prompt()
+        if semantic_block:
+            system_builder.add_section(PromptSection.SEMANTIC_MEMORY, semantic_block, title="Relevant Semantic Knowledge")
 
         context.execution_metadata["system_prompt"] = system_builder.build()
 

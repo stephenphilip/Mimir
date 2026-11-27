@@ -9,7 +9,7 @@ import { Greeting } from "./components/Greeting";
 import { MarketplaceView } from "./components/MarketplaceView";
 import { ModelDashboardView } from "./components/ModelDashboardView";
 import { PromptInput } from "./components/PromptInput";
-import { buildPromptWithAttachments } from "./components/FileUploader";
+import { buildPromptWithAttachments } from "./utils/attachments";
 import { PromptStudio } from "./components/PromptStudio";
 import { RuntimeDashboardView } from "./components/RuntimeDashboardView";
 import { SettingsPanel } from "./components/SettingsPanel";
@@ -86,6 +86,8 @@ export default function App() {
   const [promptStudioDefault, setPromptStudioDefault] = useState(false);
   const [developerToolsEnabled, setDeveloperToolsEnabled] = useState(false);
   const [showRuntimeTaskManager, setShowRuntimeTaskManager] = useState(false);
+  const [ollamaKeepAlive, setOllamaKeepAlive] = useState("15m");
+  const [backgroundMemoryEnabled, setBackgroundMemoryEnabled] = useState(true);
   const [researchModeEnabled, setResearchModeEnabled] = useState(false);
 
   const [pipeline, setPipeline] = useState<string[]>([]);
@@ -182,6 +184,12 @@ export default function App() {
             parseBool(data.developer_tools_enabled)
         );
       }
+      if (data.ollama_keep_alive) {
+        setOllamaKeepAlive(data.ollama_keep_alive);
+      }
+      if (data.background_memory_enabled != null) {
+        setBackgroundMemoryEnabled(parseBool(data.background_memory_enabled));
+      }
     } catch (err) {
       console.error(err);
     }
@@ -209,14 +217,35 @@ export default function App() {
     }
   }, []);
 
+  const fetchProjects = useCallback(async () => {
+    try {
+      const serverProjects = await api.getProjects();
+      setWorkspace((prev) => {
+        const merged = [...serverProjects.map((p) => ({ id: p.id, name: p.name }))];
+        for (const local of prev.projects) {
+          if (!merged.some((s) => s.id === local.id)) {
+            merged.push(local);
+            void api.createProject(local.name, local.id).catch(() => {});
+          }
+        }
+        const next = { ...prev, projects: merged };
+        saveWorkspace(next);
+        return next;
+      });
+    } catch {
+      /* keep localStorage projects if backend is offline */
+    }
+  }, []);
+
   useEffect(() => {
     void fetchConversations();
     void fetchSystemStatus();
     void fetchSettings();
     void fetchWorkspaces();
+    void fetchProjects();
     const id = window.setInterval(() => void fetchSystemStatus(), 5000);
     return () => window.clearInterval(id);
-  }, [fetchConversations, fetchSystemStatus, fetchSettings, fetchWorkspaces]);
+  }, [fetchConversations, fetchSystemStatus, fetchSettings, fetchWorkspaces, fetchProjects]);
 
   useEffect(() => {
     if (activeConvId && view === "chats") {
@@ -507,19 +536,45 @@ export default function App() {
   };
 
   const handlePinChat = (id: string) => {
-    const pinned = workspace.pinned.includes(id)
-      ? workspace.pinned.filter((x) => x !== id)
-      : [id, ...workspace.pinned];
+    const currentlyPinned =
+      displayConversations.find((c) => c.id === id)?.pinned ?? workspace.pinned.includes(id);
+    const nextPinned = !currentlyPinned;
+    const pinned = nextPinned
+      ? [id, ...workspace.pinned.filter((x) => x !== id)]
+      : workspace.pinned.filter((x) => x !== id);
     persistWorkspace({ ...workspace, pinned });
+    setConversations((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, is_pinned: nextPinned } : c))
+    );
+    void api.updateConversationFlags(id, { is_pinned: nextPinned });
   };
 
   const handleArchiveChat = (id: string) => {
-    const archived = workspace.archived.includes(id)
-      ? workspace.archived.filter((x) => x !== id)
-      : [id, ...workspace.archived];
+    const currentlyArchived =
+      displayConversations.find((c) => c.id === id)?.archived ??
+      workspace.archived.includes(id);
+    const nextArchived = !currentlyArchived;
+    const archived = nextArchived
+      ? [id, ...workspace.archived.filter((x) => x !== id)]
+      : workspace.archived.filter((x) => x !== id);
     const pinned = workspace.pinned.filter((x) => x !== id);
     persistWorkspace({ ...workspace, archived, pinned });
-    if (activeConvId === id) {
+    setConversations((prev) =>
+      prev.map((c) =>
+        c.id === id
+          ? {
+              ...c,
+              is_archived: nextArchived,
+              is_pinned: nextArchived ? false : c.is_pinned,
+            }
+          : c
+      )
+    );
+    void api.updateConversationFlags(id, {
+      is_archived: nextArchived,
+      ...(nextArchived ? { is_pinned: false } : {}),
+    });
+    if (activeConvId === id && nextArchived) {
       setActiveConvId("");
       setMessages([]);
     }
@@ -535,6 +590,10 @@ export default function App() {
       ...workspace,
       titleOverrides: { ...workspace.titleOverrides, [id]: trimmed },
     });
+    setConversations((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, title: trimmed } : c))
+    );
+    void api.updateConversationFlags(id, { title: trimmed });
   };
 
   const handleShareChat = async (id: string) => {
@@ -553,6 +612,11 @@ export default function App() {
     if (projectId) projectByChat[chatId] = projectId;
     else delete projectByChat[chatId];
     persistWorkspace({ ...workspace, projectByChat });
+    setConversations((prev) =>
+      prev.map((c) =>
+        c.id === chatId ? { ...c, project_id: projectId || undefined } : c
+      )
+    );
     void api.updateConversationProject(chatId, projectId);
   };
 
@@ -568,18 +632,21 @@ export default function App() {
     persistWorkspace({ ...workspace, projects: [...workspace.projects, project] });
     setActiveProjectId(project.id);
     setShowCreateProjectModal(false);
+    void api.createProject(name, project.id);
   };
 
   const handleRenameProject = (id: string) => {
     const current = workspace.projects.find((p) => p.id === id)?.name || "";
     const name = window.prompt("Rename project", current);
     if (!name?.trim()) return;
+    const trimmed = name.trim();
     persistWorkspace({
       ...workspace,
       projects: workspace.projects.map((p) =>
-        p.id === id ? { ...p, name: name.trim() } : p
+        p.id === id ? { ...p, name: trimmed } : p
       ),
     });
+    void api.renameProject(id, trimmed);
   };
 
   const handleStartGroup = () => {
@@ -663,6 +730,8 @@ export default function App() {
       prompt_studio_default: String(promptStudioDefault),
       developer_tools_enabled: String(developerToolsEnabled),
       show_runtime_task_manager: String(showRuntimeTaskManager),
+      ollama_keep_alive: ollamaKeepAlive,
+      background_memory_enabled: String(backgroundMemoryEnabled),
     })
       .then(() => {
         setSettingsSaveMessage("Saved ✓");
@@ -787,7 +856,19 @@ export default function App() {
             </div>
           )}
 
-          {view === "models" && <ModelDashboardView status={systemStatus} />}
+          {view === "models" && (
+            <ModelDashboardView
+              status={systemStatus}
+              onPullModel={async (name) => {
+                await api.pullModel(name);
+                await fetchSystemStatus();
+              }}
+              onDeleteModel={async (name) => {
+                await api.deleteModel(name);
+                await fetchSystemStatus();
+              }}
+            />
+          )}
           {view === "files" && <FileManagerView workspaceId={activeWorkspaceId} />}
           {view === "runtime" && (
             <RuntimeDashboardView
@@ -810,6 +891,8 @@ export default function App() {
               promptStudioDefault={promptStudioDefault}
               developerToolsEnabled={developerToolsEnabled}
               showRuntimeTaskManager={showRuntimeTaskManager}
+              ollamaKeepAlive={ollamaKeepAlive}
+              backgroundMemoryEnabled={backgroundMemoryEnabled}
               isSaving={settingsSaving}
               saveMessage={settingsSaveMessage}
               onUserName={setUserName}
@@ -822,6 +905,8 @@ export default function App() {
               }}
               onDeveloperToolsEnabled={setDeveloperToolsEnabled}
               onShowRuntimeTaskManager={(v) => setShowRuntimeTaskManager(v)}
+              onOllamaKeepAlive={setOllamaKeepAlive}
+              onBackgroundMemoryEnabled={setBackgroundMemoryEnabled}
               onSave={(e) => void saveSettings(e)}
               saved={settingsSaved}
             />

@@ -55,6 +55,8 @@ class Conversation(Base):
     user_id = Column(Integer, ForeignKey("users.id"))
     project_id = Column(String, nullable=True, index=True)
     workspace_id = Column(String, ForeignKey("workspaces.id"), nullable=True, index=True)
+    is_pinned = Column(Integer, default=0)
+    is_archived = Column(Integer, default=0)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -89,10 +91,11 @@ class Memory(Base):
 
 class Project(Base):
     __tablename__ = "projects"
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(String, primary_key=True, index=True)
     name = Column(String)
-    path = Column(String)
+    path = Column(String, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
 class InstalledModel(Base):
@@ -277,6 +280,18 @@ class EntityMemory(Base):
     last_seen_at = Column(DateTime, default=datetime.utcnow)
 
 
+class SemanticMemoryRecord(Base):
+    """Semantic knowledge chunks (uploaded files, distilled facts) with optional vector embeddings."""
+    __tablename__ = "semantic_memory"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True)
+    workspace_id = Column(String, ForeignKey("workspaces.id", ondelete="SET NULL"), nullable=True, index=True)
+    source_id = Column(String, nullable=True, index=True)
+    content = Column(Text)
+    embedding_json = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
 
 def _configure_sqlite_connection(dbapi_connection, _connection_record) -> None:
     """Enforce foreign keys and WAL concurrency pragmas on every SQLite connection."""
@@ -379,7 +394,33 @@ def _migrate_schema(eng) -> None:
                 "validation_status": "VARCHAR",
             },
         )
-        _add_missing_columns("conversations", {"workspace_id": "VARCHAR"})
+        _add_missing_columns(
+            "conversations",
+            {
+                "workspace_id": "VARCHAR",
+                "is_pinned": "INTEGER DEFAULT 0",
+                "is_archived": "INTEGER DEFAULT 0",
+            },
+        )
+        # Upgrade empty legacy integer-PK projects table to string-UUID PK matching conversations.project_id
+        if "projects" in table_names:
+            proj_info = conn.execute(text("PRAGMA table_info(projects)")).fetchall()
+            id_col = next((r for r in proj_info if r[1] == "id"), None)
+            if id_col and "INT" in str(id_col[2]).upper():
+                cnt = conn.execute(text("SELECT COUNT(*) FROM projects")).fetchone()[0]
+                if cnt == 0:
+                    conn.execute(text("DROP TABLE projects"))
+                    conn.execute(
+                        text(
+                            "CREATE TABLE projects ("
+                            "id VARCHAR PRIMARY KEY, "
+                            "name VARCHAR, "
+                            "path VARCHAR, "
+                            "created_at DATETIME, "
+                            "updated_at DATETIME)"
+                        )
+                    )
+                    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_projects_id ON projects (id)"))
         _add_missing_columns("managed_files", {"extracted_text": "TEXT"})
         _add_missing_columns(
             "messages",
@@ -546,6 +587,8 @@ def init_db() -> None:
             "personality": settings.default_personality,
             "theme": settings.default_theme,
             "execution_env": str(paths.venv_dir),
+            "ollama_keep_alive": "15m",
+            "background_memory_enabled": "true",
         }
         for k, v in defaults.items():
             if not db.query(Setting).filter(Setting.key == k).first():

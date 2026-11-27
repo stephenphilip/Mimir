@@ -293,3 +293,18 @@ class ModelService(IModelService):
                 status="installed",
                 size=self._format_model_size(meta.get("size")),
             )
+
+    def delete_model(self, model_name: str) -> Dict[str, Any]:
+        """Delete a model from Ollama and remove its installed DB record."""
+        name = (model_name or "").strip()
+        if not name:
+            raise ValueError("Model name is required")
+        resp = requests.delete(
+            f"{self.ollama_url}/api/delete",
+            json={"name": name},
+            timeout=15,
+        )
+        if resp.status_code not in (200, 404):
+            raise RuntimeError(f"Ollama delete returned HTTP {resp.status_code}: {resp.text}")
+        self.model_repo.delete_by_name(name)
+        return {"status": "deleted", "model_name": name}

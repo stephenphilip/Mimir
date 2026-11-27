@@ -39,16 +39,39 @@ class ModelSelector(IModelSelector):
             return [x / count for x in weights]
         return CAPABILITY_WEIGHTS["reasoning"]
 
+    def _is_lightweight_prompt(self, context: Optional[ExecutionContext], capabilities: List[str]) -> bool:
+        """Return True for short, casual/simple queries where fast lightweight models should be favored."""
+        light_caps = {"reasoning", "general_reasoning", "chat"}
+        if not capabilities or not set(capabilities).issubset(light_caps):
+            return False
+        if context is None:
+            return False
+        intent = getattr(context, "intent", None)
+        if intent and intent not in ("general_reasoning", "writing"):
+            return False
+        prompt = (getattr(context, "prompt", "") or "").strip()
+        if not prompt or len(prompt) >= 160:
+            return False
+        heavy_markers = (
+            "analyze", "architecture", "algorithm", "compare", "design",
+            "debug", "explain in detail", "step by step", "code", "script",
+            "sql", "pdf", "excel", "prove", "optimize", "refactor",
+        )
+        lower = prompt.lower()
+        return not any(k in lower for k in heavy_markers)
+
     def _calculate_utility(
         self,
         model: Any,
         capabilities: List[str],
         hardware_info: Dict[str, Any],
-        is_installed: bool
+        is_installed: bool,
+        lightweight: bool = False,
     ) -> float:
         """Calculate the overall multi-criteria utility score for a catalog model."""
         # 1. Quality score (Weighted benchmarks)
-        w = self._get_combined_weights(capabilities)
+        eff_caps = ["general_reasoning"] if lightweight else capabilities
+        w = self._get_combined_weights(eff_caps)
         quality = (
             w[0] * model.score_reasoning +
             w[1] * model.score_coding +
@@ -74,8 +97,11 @@ class ModelSelector(IModelSelector):
 
         tps_score = min(100.0, tps * 2.0)  # Map TPS (e.g. 50 tps) to a 0-100 score
 
-        # 3. Objective Utility combination (80% Quality, 20% Speed)
-        utility = (0.8 * quality) + (0.2 * tps_score)
+        # 3. Objective Utility combination: favor speed on short/simple chat, quality on complex tasks
+        if lightweight:
+            utility = (0.45 * quality) + (0.55 * tps_score)
+        else:
+            utility = (0.8 * quality) + (0.2 * tps_score)
 
         # 4. Local Readiness Premium (Bias to prevent heavy cold-start downloads)
         if is_installed:
@@ -98,6 +124,8 @@ class ModelSelector(IModelSelector):
         system_ram_gb = float(hardware_info.get("ram_gb", 8.0))
         installed_names = [m for m in (available_models or []) if m]
 
+        lightweight = self._is_lightweight_prompt(context, capabilities)
+
         # Feasibility check & scoring
         feasible_candidates: List[Tuple[float, str, Any]] = []
         for model in catalog_models:
@@ -114,7 +142,9 @@ class ModelSelector(IModelSelector):
                     matched_name = inst
                     break
 
-            utility = self._calculate_utility(model, capabilities, hardware_info, is_installed)
+            utility = self._calculate_utility(
+                model, capabilities, hardware_info, is_installed, lightweight=lightweight
+            )
             feasible_candidates.append((utility, matched_name, model))
 
         if not feasible_candidates:

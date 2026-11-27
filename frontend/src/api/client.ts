@@ -4,6 +4,7 @@ import type {
   ManagedFile,
   MarketplaceItem,
   Message,
+  ProjectItem,
   PromptStudioResult,
   RuntimeDashboard,
   SystemStatus,
@@ -28,8 +29,35 @@ export const api = {
     json<{ status: string }>(`/api/conversations/${id}/project` + (projectId ? `?project_id=${projectId}` : ""), {
       method: "POST",
     }),
+  updateConversationFlags: (
+    id: string,
+    body: { is_pinned?: boolean; is_archived?: boolean; title?: string }
+  ) =>
+    json<{ status: string; is_pinned: boolean; is_archived: boolean; title: string }>(
+      `/api/conversations/${id}/flags`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }
+    ),
   deleteConversation: (id: string) =>
     json<{ status: string }>(`/api/conversations/${id}`, { method: "DELETE" }),
+  getProjects: () => json<ProjectItem[]>("/api/projects"),
+  createProject: (name: string, id?: string) =>
+    json<ProjectItem>("/api/projects", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, id }),
+    }),
+  renameProject: (id: string, name: string) =>
+    json<ProjectItem>(`/api/projects/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    }),
+  deleteProject: (id: string) =>
+    json<{ status: string; id: string }>(`/api/projects/${id}`, { method: "DELETE" }),
   getMessages: (id: string) => json<Message[]>(`/api/conversations/${id}/messages`),
   getSettings: () => json<Record<string, string>>("/api/settings"),
   saveSettings: (body: {
@@ -40,6 +68,8 @@ export const api = {
     prompt_studio_default?: string;
     developer_tools_enabled?: string;
     show_runtime_task_manager?: string;
+    ollama_keep_alive?: string;
+    background_memory_enabled?: string;
   }) =>
     json<{ status: string }>("/api/settings", {
       method: "POST",
@@ -47,6 +77,17 @@ export const api = {
       body: JSON.stringify(body),
     }),
   getSystemStatus: () => json<SystemStatus>("/api/system/status"),
+  pullModel: (modelName: string) =>
+    json<{ status: string; model_name: string }>("/api/models/pull", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model_name: modelName }),
+    }),
+  deleteModel: (modelName: string) =>
+    json<{ status: string; model_name: string }>(
+      `/api/models/${encodeURIComponent(modelName)}`,
+      { method: "DELETE" }
+    ),
   getRuntimeDashboard: () => json<RuntimeDashboard>("/api/runtime/dashboard"),
   getWorkspaces: () => json<Workspace[]>("/api/workspaces"),
   createWorkspace: (name: string, model?: string) =>

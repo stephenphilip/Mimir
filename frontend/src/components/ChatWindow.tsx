@@ -8,7 +8,8 @@ import {
 } from "react";
 import type { Message, TimelineStep } from "../types";
 import { ChatBubble } from "./ChatBubble";
-import { buildOutline, ChatOutline } from "./ChatOutline";
+import { ChatOutline } from "./ChatOutline";
+import { buildOutline } from "../utils/outline";
 
 export interface ChatWindowHandle {
   scrollToAnchor: (anchorId: string) => void;

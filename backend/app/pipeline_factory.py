@@ -35,6 +35,7 @@ from .repositories.sqlite_repositories import (
     SQLiteEpisodicRepository,
     SQLiteEntityRepository,
     SQLiteWorkspaceRepository,
+    SQLiteSemanticRepository,
 )
 from agents.intent_agent import IntentAgent
 from .services.capability_service import CapabilityService
@@ -109,6 +110,7 @@ def build_pipeline(
     episodic_repo = SQLiteEpisodicRepository(db)
     entity_repo = SQLiteEntityRepository(db)
     workspace_repo = SQLiteWorkspaceRepository(db)
+    semantic_repo = SQLiteSemanticRepository(db)
 
     # ── Model service + runtime binding ─────────────────────────────
     settings = get_settings()
@@ -121,7 +123,8 @@ def build_pipeline(
     runtime.bind_model_service(ms)
 
     # ── Core services ────────────────────────────────────────────────
-    provider = OllamaProvider()
+    keep_alive = setting_repo.get_by_key("ollama_keep_alive") or "15m"
+    provider = OllamaProvider(base_url=settings.ollama_url, keep_alive=keep_alive)
     installed = [m.name for m in model_repo.get_all_installed() if m.status == "installed"]
     intent_model = "llama3.2:1b" if "llama3.2:1b" in installed else (installed[0] if installed else "llama3.2:1b")
     intent_service = IntentAgent(provider=provider, model_name=intent_model)
@@ -134,6 +137,8 @@ def build_pipeline(
         setting_repo,
         episodic_repo=episodic_repo,
         entity_repo=entity_repo,
+        semantic_repo=semantic_repo,
+        embedding_fn=lambda q: provider.get_embeddings(q) if installed else [],
     )
 
     context_builder = ContextBuilder(memory_manager)

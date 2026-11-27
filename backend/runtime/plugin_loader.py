@@ -37,24 +37,6 @@ _BUILTIN_MANIFESTS: List[Dict[str, Any]] = [
         "source": "builtin",
         "enabled": True,
     },
-    {
-        "id": "excel",
-        "name": "Excel (stub)",
-        "version": "0.0.0",
-        "capability": "excel_generation",
-        "entry": "app.extensions.excel:ExcelExecutor",
-        "source": "builtin",
-        "enabled": False,
-    },
-    {
-        "id": "filesystem",
-        "name": "Filesystem (stub)",
-        "version": "0.0.0",
-        "capability": "filesystem",
-        "entry": "app.extensions.filesystem:FilesystemExecutor",
-        "source": "builtin",
-        "enabled": False,
-    },
 ]
 
 

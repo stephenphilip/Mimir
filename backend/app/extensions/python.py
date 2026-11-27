@@ -38,7 +38,7 @@ class PythonExecutor(IExecutor):
         return capability == "python_execution"
 
     def _resolve_python(self) -> str:
-        """Resolve venv python — must have fpdf/pandas for artifact generation."""
+        """Resolve venv python — must have reportlab/pandas for artifact generation."""
         from config.python_env import (
             ensure_execution_packages,
             missing_execution_packages,
@@ -54,7 +54,7 @@ class PythonExecutor(IExecutor):
                 candidate = venv_dir / "Scripts" / "python.exe"
             else:
                 candidate = venv_dir / "bin" / "python"
-            if candidate.is_file() and not missing_execution_packages(candidate, ["fpdf"]):
+            if candidate.is_file() and not missing_execution_packages(candidate, ["reportlab"]):
                 python = candidate
 
         if not getattr(self, "_deps_checked", False):

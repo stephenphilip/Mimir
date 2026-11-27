@@ -1,3 +1,4 @@
+import { useState, type FormEvent } from "react";
 import {
   Box,
   CheckCircle2,
@@ -11,6 +12,8 @@ import type { SystemStatus } from "../types";
 
 interface Props {
   status: SystemStatus | null;
+  onPullModel?: (modelName: string) => Promise<void> | void;
+  onDeleteModel?: (modelName: string) => Promise<void> | void;
 }
 
 function inferProvider(name: string): string {
@@ -27,10 +30,49 @@ function inferQuantization(name: string): string {
   return "—";
 }
 
-export function ModelDashboardView({ status }: Props) {
+export function ModelDashboardView({ status, onPullModel, onDeleteModel }: Props) {
   const models = status?.installed_models || [];
   const downloads = status?.downloads || [];
   const hw = status?.hardware;
+  const [pullName, setPullName] = useState("");
+  const [busyModel, setBusyModel] = useState<string | null>(null);
+  const [actionMessage, setActionMessage] = useState<string | null>(null);
+
+  const handlePull = async (name: string) => {
+    const target = name.trim();
+    if (!target || !onPullModel) return;
+    setBusyModel(target);
+    setActionMessage(null);
+    try {
+      await onPullModel(target);
+      setActionMessage(`Queued pull for ${target}.`);
+      setPullName("");
+    } catch (err) {
+      setActionMessage(err instanceof Error ? err.message : "Failed to pull model.");
+    } finally {
+      setBusyModel(null);
+    }
+  };
+
+  const handleSubmitPull = (e: FormEvent) => {
+    e.preventDefault();
+    void handlePull(pullName);
+  };
+
+  const handleDelete = async (name: string) => {
+    if (!onDeleteModel) return;
+    if (!window.confirm(`Delete local Ollama model "${name}"?`)) return;
+    setBusyModel(name);
+    setActionMessage(null);
+    try {
+      await onDeleteModel(name);
+      setActionMessage(`Deleted ${name}.`);
+    } catch (err) {
+      setActionMessage(err instanceof Error ? err.message : "Failed to delete model.");
+    } finally {
+      setBusyModel(null);
+    }
+  };
 
   return (
     <div className="dashboard-view model-dashboard">
@@ -42,7 +84,34 @@ export function ModelDashboardView({ status }: Props) {
             {hw?.ram_gb ? ` · ${hw.ram_gb} GB RAM` : ""}
           </p>
         </div>
+        {onPullModel && (
+          <form
+            onSubmit={handleSubmitPull}
+            style={{ display: "flex", gap: "8px", alignItems: "center" }}
+          >
+            <input
+              type="text"
+              value={pullName}
+              onChange={(e) => setPullName(e.target.value)}
+              placeholder="e.g. llama3.2:1b or qwen2.5:3b"
+              aria-label="Model name to pull"
+            />
+            <button
+              type="submit"
+              className="btn-primary"
+              disabled={!pullName.trim() || busyModel === pullName.trim()}
+            >
+              <Download size={14} /> Pull
+            </button>
+          </form>
+        )}
       </header>
+
+      {actionMessage && (
+        <div className="dashboard-section glass-panel" role="status" aria-live="polite">
+          <span>{actionMessage}</span>
+        </div>
+      )}
 
       {downloads.length > 0 && (
         <section className="dashboard-section glass-panel">
@@ -99,13 +168,22 @@ export function ModelDashboardView({ status }: Props) {
               </div>
 
               <div className="model-card-actions">
-                <button type="button" className="btn-ghost" disabled title="Coming soon">
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  disabled={!onPullModel || busyModel === m.name}
+                  onClick={() => void handlePull(m.name)}
+                  title={`Update ${m.name} from Ollama`}
+                >
                   <RefreshCw size={14} /> Update
                 </button>
-                <button type="button" className="btn-ghost" disabled title="Coming soon">
-                  <Download size={14} /> Pull
-                </button>
-                <button type="button" className="btn-ghost danger" disabled title="Coming soon">
+                <button
+                  type="button"
+                  className="btn-ghost danger"
+                  disabled={!onDeleteModel || busyModel === m.name}
+                  onClick={() => void handleDelete(m.name)}
+                  title={`Delete ${m.name} from Ollama`}
+                >
                   <Trash2 size={14} /> Delete
                 </button>
               </div>

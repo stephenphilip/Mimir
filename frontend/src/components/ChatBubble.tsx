@@ -6,7 +6,7 @@ import { ArtifactCard } from "./ArtifactCard";
 import { ExecutionTimeline } from "./ExecutionTimeline";
 import { MarkdownContent } from "./MarkdownContent";
 import { MessageActions } from "./MessageActions";
-import { messageAnchorId } from "./ChatOutline";
+import { messageAnchorId } from "../utils/outline";
 
 interface Props {
   message: Message;

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import platform
 import subprocess
+import sys
 import time
 from typing import Any, Dict, List, Optional
 
@@ -61,7 +63,7 @@ class ResourceMonitor:
         }
 
     def _sample_gpu(self) -> Dict[str, Any]:
-        """Best-effort NVIDIA VRAM sample; returns unavailable if nvidia-smi missing."""
+        """Best-effort GPU VRAM sample (NVIDIA via nvidia-smi, Apple Silicon Metal unified memory)."""
         try:
             res = subprocess.run(
                 [
@@ -86,6 +88,25 @@ class ResourceMonitor:
                 }
         except Exception:
             pass
+
+        if sys.platform == "darwin" and platform.machine().lower() == "arm64":
+            try:
+                brand = subprocess.check_output(
+                    ["sysctl", "-n", "machdep.cpu.brand_string"],
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=2,
+                ).strip()
+            except Exception:
+                brand = "Apple Silicon"
+            vm = psutil.virtual_memory()
+            return {
+                "available": True,
+                "name": f"{brand} (Metal)",
+                "vram_total_mb": int((vm.total / (1024 ** 2)) * 0.75),
+                "vram_used_mb": int((vm.used / (1024 ** 2)) * 0.75),
+                "utilization_percent": 0.0,
+            }
 
         return {
             "available": False,

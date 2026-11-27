@@ -89,8 +89,30 @@ class FileManagerService:
                 self._file_repo.update(file_id=file_id, extracted_text=extracted_text)
             except Exception as exc:
                 print(f"Error persisting extracted text to database: {exc}")
+            self._index_semantic_chunks(file_id, safe_name, ws_id, extracted_text)
 
         return payload
+
+    def _index_semantic_chunks(self, file_id: str, file_name: str, workspace_id: str, text: str) -> None:
+        """Index uploaded document excerpts into semantic_memory for cross-chat RAG retrieval."""
+        db = getattr(self._file_repo, "db", None)
+        if db is None:
+            return
+        try:
+            from ..repositories.sqlite_repositories import SQLiteSemanticRepository
+            sem_repo = SQLiteSemanticRepository(db)
+            chunks = [c.strip() for c in text.split("\n\n") if len(c.strip()) > 30]
+            if not chunks and text.strip():
+                chunks = [text.strip()[:1200]]
+            for chunk in chunks[:6]:
+                sem_repo.save(
+                    user_id=1,
+                    content=f"[{file_name}] {chunk[:1000]}",
+                    source_id=f"file:{file_id}",
+                    workspace_id=workspace_id,
+                )
+        except Exception:
+            pass
 
     def get_disk_path(self, file_id: str) -> Optional[Path]:
         row = self._file_repo.get_by_id(file_id)

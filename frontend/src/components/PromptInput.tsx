@@ -1,7 +1,8 @@
 import { Mic, Plus, Search, SendHorizontal, Sparkles, Upload } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { AttachedFile } from "../types";
-import { FileUploader, buildPromptWithAttachments } from "./FileUploader";
+import { FileUploader } from "./FileUploader";
+import { buildPromptWithAttachments } from "../utils/attachments";
 
 interface Props {
   value: string;

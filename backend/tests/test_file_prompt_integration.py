@@ -11,7 +11,7 @@ from app.services.file_manager_service import FileManagerService
 from app.services.context_builder import ContextBuilder
 from app.core.context import ExecutionContext
 from config.paths import get_paths
-from fpdf import FPDF
+from app.providers.documents.pdf_engine import PDFEngine
 
 class TestFilePromptIntegration(unittest.TestCase):
     @classmethod
@@ -37,15 +37,12 @@ class TestFilePromptIntegration(unittest.TestCase):
         print("\n--- Running Test 01: Native PDF Upload and DB Extraction Cache ---")
         ws_id = self.workspace.id
         
-        # 1. Create a dummy native PDF using fpdf
-        pdf = FPDF()
-        pdf.add_page()
-        pdf.set_font("Arial", size=12)
-        pdf.cell(200, 10, txt="Stephen Philip Kallarackal Resume Content", ln=1, align="C")
-        pdf.cell(200, 10, txt="Skills: Python, React, Business Analysis", ln=2, align="C")
-        
+        # 1. Create a dummy native PDF using PDFEngine (ReportLab)
         test_pdf_path = Path(__file__).parent / "temp_test_resume.pdf"
-        pdf.output(str(test_pdf_path))
+        engine = PDFEngine(filename=str(test_pdf_path), has_cover=False)
+        engine.add_heading("Stephen Philip Kallarackal Resume Content", level=1)
+        engine.add_paragraph("Skills: Python, React, Business Analysis")
+        engine.build()
         
         # Read binary data
         pdf_data = test_pdf_path.read_bytes()

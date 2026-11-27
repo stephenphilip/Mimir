@@ -320,6 +320,255 @@ class TestDatabaseAndFixes(unittest.TestCase):
         self.assertEqual(ctx2.execution_status, "completed")
         mock_provider.generate.assert_called_once()
 
+    def test_cross_platform_gpu_detection_and_resource_monitor(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import subprocess
+        from app.services.gpu_service import GPUService
+        from runtime.resource_monitor import ResourceMonitor
+
+        svc = GPUService()
+        vm_16 = SimpleNamespace(total=16 * 1024 ** 3, used=6 * 1024 ** 3)
+        vm_32 = SimpleNamespace(total=32 * 1024 ** 3, used=8 * 1024 ** 3)
+        no_nvidia = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="")
+
+        # Apple Silicon Metal detection
+        with patch("app.services.gpu_service.sys.platform", "darwin"), \
+             patch("app.services.gpu_service.platform.machine", return_value="arm64"), \
+             patch("app.services.gpu_service.psutil.virtual_memory", return_value=vm_16), \
+             patch("app.services.gpu_service.subprocess.run", return_value=no_nvidia), \
+             patch("app.services.gpu_service.subprocess.check_output", return_value="Apple M5\n"):
+            hw = svc.detect_hardware()
+            self.assertTrue(hw["has_gpu"])
+            self.assertIn("Apple M5", hw["gpu_name"])
+            self.assertIn("Metal", hw["gpu_name"])
+            self.assertGreater(hw["vram_mb"], 8000)
+
+        # Windows PowerShell CIM GPU detection
+        win_gpu = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout='{"Name": "NVIDIA GeForce RTX 4060 Laptop GPU", "AdapterRAM": 8589934592}',
+            stderr="",
+        )
+        with patch("app.services.gpu_service.sys.platform", "win32"), \
+             patch("app.services.gpu_service.psutil.virtual_memory", return_value=vm_32), \
+             patch("app.services.gpu_service.subprocess.run", side_effect=[no_nvidia, win_gpu]):
+            hw_win = svc.detect_hardware()
+            self.assertTrue(hw_win["has_gpu"])
+            self.assertIn("RTX 4060", hw_win["gpu_name"])
+            self.assertEqual(hw_win["vram_mb"], 8192)
+
+        # ResourceMonitor Apple Silicon unified memory sample
+        mon = ResourceMonitor()
+        with patch("runtime.resource_monitor.sys.platform", "darwin"), \
+             patch("runtime.resource_monitor.platform.machine", return_value="arm64"), \
+             patch("runtime.resource_monitor.psutil.virtual_memory", return_value=vm_16), \
+             patch("runtime.resource_monitor.subprocess.run", side_effect=FileNotFoundError()), \
+             patch("runtime.resource_monitor.subprocess.check_output", return_value="Apple M5\n"):
+            gpu_sample = mon._sample_gpu()
+            self.assertTrue(gpu_sample["available"])
+            self.assertIn("Metal", gpu_sample["name"])
+            self.assertGreater(gpu_sample["vram_total_mb"], 8000)
+
+    def test_model_selector_prefers_fast_model_for_simple_chat(self):
+        from app.services.model_selector import ModelSelector
+        from app.repositories.sqlite_repositories import SQLiteModelCatalogRepository
+
+        selector = ModelSelector(
+            catalog_repo=SQLiteModelCatalogRepository(self.db),
+        )
+        installed = ["qwen2.5-coder:7b", "llama3.2:1b"]
+        hw = {"ram_gb": 16.0, "has_gpu": True, "vram_mb": 12000, "category": "high"}
+
+        simple_ctx = ExecutionContext(prompt="Hi, what is the capital of France?")
+        chosen_simple = selector.select_best_model(simple_ctx, installed, ["chat"], hw)
+        self.assertEqual(chosen_simple, "llama3.2:1b")
+
+        code_ctx = ExecutionContext(prompt="Write a python script to parse a CSV and plot chart")
+        chosen_code = selector.select_best_model(code_ctx, installed, ["coding", "python_execution"], hw)
+        self.assertEqual(chosen_code, "qwen2.5-coder:7b")
+
+    def test_semantic_memory_rag_and_upload_chunk_indexing(self):
+        from app.repositories.sqlite_repositories import (
+            SQLiteSemanticRepository,
+            SQLiteFileRepository,
+            SQLiteWorkspaceRepository,
+        )
+        from app.services.file_manager_service import FileManagerService
+        from memory.manager import MemoryManager
+
+        sem_repo = SQLiteSemanticRepository(self.db)
+        ws_repo = SQLiteWorkspaceRepository(self.db)
+        file_repo = SQLiteFileRepository(self.db)
+        ws = ws_repo.get_default()
+
+        # Upload a text file and ensure chunks get indexed into semantic_memory
+        svc = FileManagerService(file_repo, ws_repo)
+        uploaded = svc.save_upload(
+            workspace_id=ws.id,
+            filename="quarterly_metrics.txt",
+            data=b"Q4 Solar Telemetry Report: Peak array efficiency reached 24.8% in Munich.",
+        )
+        saved_row = file_repo.get_by_id(uploaded["id"])
+        self.assertIn("Solar Telemetry", saved_row.extracted_text or "")
+
+        # Query through MemoryManager using keyword + embedding fallback
+        mgr = MemoryManager(
+            memory_repo=SQLiteMemoryRepository(self.db),
+            conversation_repo=SQLiteConversationRepository(self.db),
+            setting_repo=SQLiteSettingRepository(self.db),
+            semantic_repo=sem_repo,
+        )
+        hits = mgr.get_semantic_memory(
+            1,
+            "What was the peak array efficiency in Munich?",
+            workspace_id=ws.id,
+            limit=3,
+        )
+        self.assertTrue(any("24.8%" in f for f in hits.facts))
+        self.assertIn("24.8%", hits.format_for_prompt())
+
+        # Verify ContextBuilder injects SEMANTIC_MEMORY section via PromptBuilder without AttributeError
+        from app.services.context_builder import ContextBuilder
+        cb = ContextBuilder(memory_service=mgr)
+        rag_ctx = ExecutionContext(prompt="What was the peak array efficiency in Munich?")
+        rag_ctx.capabilities = ["chat"]
+        rag_ctx.execution_metadata["workspace_id"] = ws.id
+        cb.build_context(rag_ctx)
+        self.assertIn("RELEVANT SEMANTIC KNOWLEDGE", rag_ctx.execution_metadata["system_prompt"])
+        self.assertIn("24.8%", rag_ctx.execution_metadata["system_prompt"])
+
+        # Verify summary save & delete_by_source signature used by main.py background worker
+        sem_repo.delete_by_source("conv:sem_test_1")
+        sem_repo.save(
+            user_id=1,
+            content="Discussed Munich solar telemetry results.",
+            source_id="conv:sem_test_1",
+            workspace_id=ws.id,
+            embedding=[0.5, 0.5],
+        )
+        self.assertEqual(sem_repo.delete_by_source("conv:sem_test_1"), 1)
+
+    def test_projects_and_conversation_flags_persistence(self):
+        from app.repositories.sqlite_repositories import SQLiteProjectRepository
+
+        proj_repo = SQLiteProjectRepository(self.db)
+        conv_repo = SQLiteConversationRepository(self.db)
+
+        proj = proj_repo.create("proj_alpha", "Alpha Research")
+        self.assertEqual(proj.name, "Alpha Research")
+        proj_repo.rename("proj_alpha", "Alpha Renamed")
+        self.assertEqual(proj_repo.get_by_id("proj_alpha").name, "Alpha Renamed")
+
+        conv = conv_repo.create("flag_conv_1", "Pinned Chat", 1, project_id="proj_alpha")
+        self.assertEqual(conv.project_id, "proj_alpha")
+        conv_repo.update_flags("flag_conv_1", is_pinned=True, is_archived=False)
+        refreshed = conv_repo.get_by_id("flag_conv_1")
+        self.assertTrue(refreshed.is_pinned)
+        self.assertFalse(refreshed.is_archived)
+
+        self.assertTrue(proj_repo.delete("proj_alpha"))
+        self.assertIsNone(proj_repo.get_by_id("proj_alpha"))
+
+    def test_python_tool_rejects_corrupt_binary_artifacts(self):
+        from tools.python_tool import PythonTool
+
+        art_repo = SQLiteArtifactRepository(self.db)
+        set_repo = SQLiteSettingRepository(self.db)
+        tool = PythonTool(art_repo, set_repo, workspace_dir=get_paths().workspace_dir)
+        ctx = ExecutionContext(prompt="create corrupt png")
+        ctx.selected_model = "qwen2.5-coder:7b"
+
+        res = tool.execute(
+            {"code": "open('bad_image.png', 'wb').write(b'not a valid png')"},
+            ctx,
+        )
+        # ArtifactValidator rejects invalid PNG so execution reports validation failure and skips registration
+        self.assertFalse(res["success"])
+        self.assertEqual(res["artifacts"], [])
+        self.assertIn("bad_image.png", res["stderr"])
+        bad_file = get_paths().artifacts_dir / "bad_image.png"
+        if bad_file.exists():
+            bad_file.unlink()
+
+    def test_default_thermal_settings_present(self):
+        set_repo = SQLiteSettingRepository(self.db)
+        self.assertEqual(set_repo.get_by_key("ollama_keep_alive"), "15m")
+        self.assertEqual(set_repo.get_by_key("background_memory_enabled"), "true")
+
+    def test_api_handlers_projects_flags_settings_and_cors(self):
+        from unittest.mock import patch, MagicMock
+        from app.main import (
+            app,
+            SettingsUpdate,
+            ConversationFlagsUpdate,
+            update_settings,
+            get_settings_api,
+            create_conversation,
+            get_conversations,
+            update_conversation_flags,
+        )
+        from app.api.platform import (
+            ProjectCreateRequest,
+            ProjectRenameRequest,
+            ModelPullRequest,
+            create_project,
+            list_projects,
+            rename_project,
+            delete_project,
+            pull_model,
+            delete_model,
+        )
+
+        # CORS is locked to explicit local origins instead of "*"
+        cors_mw = next(m for m in app.user_middleware if m.cls.__name__ == "CORSMiddleware")
+        origins = cors_mw.kwargs.get("allow_origins", [])
+        self.assertNotIn("*", origins)
+        self.assertIn("http://localhost:5173", origins)
+
+        # Projects CRUD
+        created = create_project(ProjectCreateRequest(name="Roadmap Q4"), db=self.db)
+        self.assertEqual(created["name"], "Roadmap Q4")
+        self.assertTrue(any(p["id"] == created["id"] for p in list_projects(db=self.db)))
+        renamed = rename_project(created["id"], ProjectRenameRequest(name="Roadmap Q4 Final"), db=self.db)
+        self.assertEqual(renamed["name"], "Roadmap Q4 Final")
+
+        # Conversation flags + listing
+        conv = create_conversation(project_id=created["id"], db=self.db)
+        fl = update_conversation_flags(
+            conv["id"],
+            ConversationFlagsUpdate(is_pinned=True, is_archived=False, title="Renamed Conv"),
+            db=self.db,
+        )
+        self.assertTrue(fl["is_pinned"])
+        self.assertEqual(fl["title"], "Renamed Conv")
+        listed = next(c for c in get_conversations(db=self.db) if c["id"] == conv["id"])
+        self.assertTrue(listed["is_pinned"])
+
+        # Settings thermal controls
+        update_settings(SettingsUpdate(ollama_keep_alive="5m", background_memory_enabled="false"), db=self.db)
+        all_settings = get_settings_api(db=self.db)
+        self.assertEqual(all_settings["ollama_keep_alive"], "5m")
+        self.assertEqual(all_settings["background_memory_enabled"], "false")
+
+        # Restore defaults so test_default_thermal_settings_present remains order-independent
+        update_settings(SettingsUpdate(ollama_keep_alive="15m", background_memory_enabled="true"), db=self.db)
+
+        # Model pull / delete endpoints
+        with patch("app.services.model_service.ModelService.trigger_background_download") as mock_pull:
+            res_pull = pull_model(ModelPullRequest(model_name="llama3.2:1b"), db=self.db)
+            self.assertEqual(res_pull["status"], "queued")
+            mock_pull.assert_called_once_with("llama3.2:1b")
+
+        mock_resp = MagicMock(status_code=200, text="ok")
+        with patch("app.services.model_service.requests.delete", return_value=mock_resp) as mock_del:
+            res_del = delete_model("llama3.2:1b", db=self.db)
+            self.assertEqual(res_del["status"], "deleted")
+            mock_del.assert_called_once()
+
+        self.assertEqual(delete_project(created["id"], db=self.db)["status"], "deleted")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

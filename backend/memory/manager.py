@@ -1,7 +1,14 @@
 from typing import List, Dict, Any, Optional
 
 from app.interfaces.services import IMemoryService
-from app.interfaces.repositories import IMemoryRepository, IConversationRepository, ISettingRepository, IEpisodicRepository, IEntityRepository
+from app.interfaces.repositories import (
+    IMemoryRepository,
+    IConversationRepository,
+    ISettingRepository,
+    IEpisodicRepository,
+    IEntityRepository,
+    ISemanticRepository,
+)
 
 from memory.conversation import ConversationMemory, ConversationTurn
 from memory.project import ProjectMemory
@@ -23,12 +30,16 @@ class MemoryManager(IMemoryService):
         setting_repo: ISettingRepository,
         episodic_repo: Optional['IEpisodicRepository'] = None,
         entity_repo: Optional['IEntityRepository'] = None,
+        semantic_repo: Optional['ISemanticRepository'] = None,
+        embedding_fn: Optional[Any] = None,
     ):
         self.memory_repo = memory_repo
         self.conversation_repo = conversation_repo
         self.setting_repo = setting_repo
         self.episodic_repo = episodic_repo
         self.entity_repo = entity_repo
+        self.semantic_repo = semantic_repo
+        self.embedding_fn = embedding_fn
 
     def get_user_profile(self, user_id: int = 1) -> Dict[str, Any]:
         """Fetch user profile information."""
@@ -108,10 +119,34 @@ class MemoryManager(IMemoryService):
             episodes = self.episodic_repo.get_recent_by_user(user_id, limit=limit)
         return EpisodicMemory(episodes)
         
-    def get_semantic_memory(self, user_id: int = 1, query: str = "") -> SemanticMemory:
-        """Returns semantic memory (Phase 6 keyword stub)."""
-        # A full RAG implementation would use ISemanticRepository
-        return SemanticMemory([])
+    def get_semantic_memory(
+        self,
+        user_id: int = 1,
+        query: str = "",
+        limit: int = 4,
+        workspace_id: Optional[str] = None,
+    ) -> SemanticMemory:
+        """Returns relevant semantic facts retrieved via vector similarity and/or keyword match."""
+        if not self.semantic_repo or not (query or "").strip():
+            return SemanticMemory([])
+        query_embedding = None
+        if self.embedding_fn is not None:
+            try:
+                query_embedding = self.embedding_fn(query) or None
+            except Exception:
+                query_embedding = None
+        try:
+            records = self.semantic_repo.search(
+                user_id,
+                query,
+                limit=limit,
+                query_embedding=query_embedding,
+                workspace_id=workspace_id,
+            )
+        except TypeError:
+            records = self.semantic_repo.search(user_id, query, limit=limit)
+        facts = [getattr(r, "content", str(r)) for r in records if getattr(r, "content", None)]
+        return SemanticMemory(facts)
 
     def compact_conversation(self, conversation_id: str) -> None:
         """

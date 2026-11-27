@@ -41,10 +41,8 @@ from .services.capability_service import CapabilityService
 from .services.context_builder import ContextBuilder
 from .services.model_selector import ModelSelector
 from .services.planner import Planner
-from .services.execution_engine import ExecutionEngine
 from .providers.ollama_provider import OllamaProvider
 from .services.model_service import ModelService
-from .core.orchestrator import Orchestrator
 from config.settings import get_settings
 
 # Import WorkingMemory for attaching to context
@@ -150,8 +148,6 @@ def build_pipeline(
             setting_repo,
             str(paths.workspace_dir),
         )
-
-    execution_engine = ExecutionEngine(art_repo, executor_factory=executor_factory)
 
     from agents.planner_agent import PlannerAgent
     from agents.memory_agent import MemoryAgent

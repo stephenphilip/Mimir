@@ -3,7 +3,6 @@ from app.db import init_db, SessionLocal, User, Setting
 from app.services.intent_service import LegacyIntentService
 from app.services.capability_service import CapabilityService
 from app.services.model_service import ModelService
-from app.services.execution_service import ExecutionService
 from app.repositories.sqlite_repositories import SQLiteModelRepository, SQLiteSettingRepository
 
 def run_tests():

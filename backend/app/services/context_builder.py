@@ -111,17 +111,13 @@ class ContextBuilder(IContextBuilder):
         personality = settings.get("personality", "helpful, concise assistant")
         user_name = entity_mem.profile.get("name", "User")
         
-        # 2. Build the structured Prompt
-        builder = PromptBuilder()
-        
-        # Core Identity
+        # 2. Core Identity & Capabilities
         core_identity = (
             f"You are a local AI personal assistant. Your name is Mimir.\n"
             f"User name: {user_name}.\n"
             f"Personality: {personality}."
         )
-        builder.add_section(PromptSection.CORE_IDENTITY, core_identity)
-        
+
         # Capabilities & Tools (Phase 5: Structured Tool Invocation)
         from tools.registry import ToolRegistry
         from runtime.runtime_coordinator import get_runtime
@@ -148,9 +144,7 @@ class ContextBuilder(IContextBuilder):
             caps += "You MUST output the full JSON block in your response. The tool will be executed automatically."
         else:
             caps = f"Capabilities: You have access to {', '.join(context.capabilities)}."
-            
-        builder.add_section(PromptSection.CAPABILITIES, caps)
-        
+
         # Critical Rules
         rules = (
             "CRITICAL RULES:\n"

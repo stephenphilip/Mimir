@@ -24,6 +24,7 @@
   - Fixed `PluginLoader` caching request-scoped DB sessions across requests (`backend/runtime/plugin_loader.py`) and isolated `RuntimeCoordinator` `ModelService` bindings using `ContextVar` + explicit request-scoped injection (`backend/runtime/runtime_coordinator.py`, `backend/agents/reasoning_agent.py`, `backend/app/pipeline_factory.py`, `backend/app/api/platform.py`, `backend/app/main.py`).
   - Reduced false-positive `code_generation` routing in `LegacyIntentService` and `IntentAgent` so conversational prompts mentioning `"Python"` or `"programming"` do not force Python tool execution.
   - Documented installed Python packages/stdlib in `PythonTool.description()` (avoiding missing `soundfile` imports), added AST `unexpected indent` healing via `prepare_execution_code()` in `PythonTool`, prevented failed Python runs from registering partial artifacts, added 1-step LLM self-repair in `ToolAgent`, removed duplicate error SSE emission, and preserved streamed assistant content on tool errors in `frontend/src/App.tsx`.
+  - Cleanup & optimization: removed broken/unused stubs (`memory_service.py`, `provider_service.py`, unused `extensions` stubs, `ModelsView.tsx`, starter template assets), removed unused `PromptBuilder` / `ExecutionEngine` allocations in `ContextBuilder` and `pipeline_factory.py`, deduplicated `backend/requirements.txt`, and ignored `._*` AppleDouble files in `.gitignore`.
 
 
 

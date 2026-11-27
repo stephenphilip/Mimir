@@ -250,14 +250,10 @@ def runtime_dashboard(db: Session = Depends(get_db)):
     art_repo = SQLiteArtifactRepository(db)
     ws_repo = SQLiteWorkspaceRepository(db)
 
-    ms = runtime.model_service
-    if ms is None:
-        setting_repo = SQLiteSettingRepository(db)
-        from ..services.model_service import ModelService
+    setting_repo = SQLiteSettingRepository(db)
+    from ..services.model_service import ModelService
 
-        ms = ModelService(model_repo, setting_repo, ollama_url=settings.ollama_url)
-        runtime.bind_model_service(ms)
-
+    ms = ModelService(model_repo, setting_repo, ollama_url=settings.ollama_url)
     hw = ms.detect_hardware()
     ms.sync_models_to_db()
     resources = runtime.sample_resources()

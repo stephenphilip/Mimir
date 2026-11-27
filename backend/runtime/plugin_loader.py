@@ -65,6 +65,8 @@ class PluginLoader:
     extensions_dir: Path
     manifests: List[PluginManifest] = field(default_factory=list)
     _instances: Dict[str, Any] = field(default_factory=dict)
+    _classes: Dict[str, Any] = field(default_factory=dict)
+    _loaded_ids: set = field(default_factory=set)
 
     def load_manifests(self) -> List[PluginManifest]:
         """Load JSON/builtin manifests only — no plugin code imports."""
@@ -104,7 +106,7 @@ class PluginLoader:
                 "capability": m.capability,
                 "source": m.source,
                 "enabled": m.enabled,
-                "loaded": m.id in self._instances,
+                "loaded": (m.id in self._loaded_ids or m.id in self._instances),
             }
             for m in self.manifests
         ]
@@ -112,6 +114,10 @@ class PluginLoader:
     def get_executor(self, capability: str, *factory_args, **factory_kwargs) -> Any:
         """
         Return an executor for capability, importing its module on first use.
+
+        When factory arguments (such as request-scoped repositories/DB sessions)
+        are supplied, a fresh instance is constructed per call so closed DB
+        sessions are never reused across requests.
         """
         manifest = next(
             (m for m in self.manifests if m.capability == capability and m.enabled),
@@ -120,11 +126,19 @@ class PluginLoader:
         if not manifest:
             return None
 
-        if manifest.id in self._instances:
+        if not factory_args and not factory_kwargs and manifest.id in self._instances:
             return self._instances[manifest.id]
 
-        instance = self._import_and_construct(manifest, *factory_args, **factory_kwargs)
-        if instance is not None:
+        cls = self._classes.get(manifest.id)
+        if cls is None:
+            cls = self._import_class(manifest)
+            if cls is None:
+                return None
+            self._classes[manifest.id] = cls
+
+        instance = cls(*factory_args, **factory_kwargs)
+        self._loaded_ids.add(manifest.id)
+        if not factory_args and not factory_kwargs:
             self._instances[manifest.id] = instance
         return instance
 
@@ -139,7 +153,16 @@ class PluginLoader:
         )
         if not manifest:
             return None
-        
+
+        if manifest.id in self._classes:
+            return self._classes[manifest.id]
+
+        cls = self._import_class(manifest)
+        if cls is not None:
+            self._classes[manifest.id] = cls
+        return cls
+
+    def _import_class(self, manifest: PluginManifest) -> Optional[Any]:
         entry = manifest.entry
         if ":" not in entry:
             return None
@@ -148,10 +171,7 @@ class PluginLoader:
         return getattr(module, attr)
 
     def _import_and_construct(self, manifest: PluginManifest, *args, **kwargs) -> Any:
-        entry = manifest.entry
-        if ":" not in entry:
+        cls = self._import_class(manifest)
+        if cls is None:
             return None
-        module_path, attr = entry.split(":", 1)
-        module = importlib.import_module(module_path)
-        cls = getattr(module, attr)
         return cls(*args, **kwargs)

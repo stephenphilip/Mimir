@@ -1,6 +1,6 @@
 import json
 import re
-from typing import Generator, Union, Any, Dict
+from typing import Generator, Union, Any, Dict, Optional
 
 from agents.base import IAgent, AgentResult
 from app.core.context import ExecutionContext
@@ -14,10 +14,17 @@ class ToolAgent(IAgent):
     Agent responsible for executing tools based on context capabilities.
     Phase 5: Parses structured JSON tool calls instead of arbitrary code blocks.
     """
-    def __init__(self, tool_registry: Any, artifact_repo: IArtifactRepository, tool_factory: Any):
+    def __init__(
+        self,
+        tool_registry: Any,
+        artifact_repo: IArtifactRepository,
+        tool_factory: Any,
+        provider: Optional[Any] = None,
+    ):
         self.tool_registry = tool_registry
         self.artifact_repo = artifact_repo
         self.tool_factory = tool_factory
+        self.provider = provider
 
     @property
     def agent_id(self) -> str:
@@ -112,6 +119,7 @@ class ToolAgent(IAgent):
                         message_id=context.execution_metadata.get("assistant_message_id"),
                         original_prompt=context.prompt,
                         execution_plan=context.execution_metadata.get("workflow_plan"),
+                        model_name=context.selected_model,
                     )
                 except Exception as e:
                     result = {"success": False, "stdout": "", "stderr": str(e), "exit_code": 1, "artifacts": []}
@@ -191,7 +199,29 @@ class ToolAgent(IAgent):
                 result = tool_instance.execute(params, context)
             except Exception as e:
                 result = {"success": False, "stdout": "", "stderr": str(e), "exit_code": -1, "artifacts": []}
-                
+
+            # Single-step automatic self-repair if generated Python failed
+            if (
+                capability == "python_execution"
+                and not result.get("success", False)
+                and self.provider is not None
+                and context.selected_model
+                and params.get("code")
+            ):
+                fixed_code = self._attempt_python_repair(
+                    context.selected_model,
+                    context.prompt,
+                    params.get("code", ""),
+                    result.get("stderr", ""),
+                )
+                if fixed_code and fixed_code.strip() != params.get("code", "").strip():
+                    yield _sse({"type": "status", "status": "Repairing Python code and retrying..."})
+                    params = dict(params, code=fixed_code)
+                    try:
+                        result = tool_instance.execute(params, context)
+                    except Exception as e:
+                        result = {"success": False, "stdout": "", "stderr": str(e), "exit_code": -1, "artifacts": []}
+
             # Log history if it's python_execution for backward compatibility
             if capability == "python_execution":
                 code = params.get("code", "")
@@ -200,7 +230,10 @@ class ToolAgent(IAgent):
                     code_content=code,
                     stdout=result.get("stdout"),
                     stderr=result.get("stderr"),
-                    exit_code=result.get("exit_code")
+                    exit_code=result.get("exit_code"),
+                    conversation_id=context.conversation.get("id") if context.conversation else None,
+                    message_id=context.execution_metadata.get("assistant_message_id"),
+                    workspace_id=context.execution_metadata.get("workspace_id"),
                 )
 
             yield _sse({
@@ -216,7 +249,6 @@ class ToolAgent(IAgent):
                 context.execution_status = "failed"
                 err_msg = result.get("stderr") or "Tool execution failed"
                 context.errors.append(err_msg)
-                yield _sse({"type": "error", "message": err_msg})
                 yield AgentResult(agent_id=self.agent_id, error=err_msg)
                 return
             
@@ -236,3 +268,29 @@ class ToolAgent(IAgent):
             output=tool_calls,
             emit_event=False
         )
+
+    def _attempt_python_repair(self, model: str, user_prompt: str, code: str, stderr: str) -> Optional[str]:
+        """Ask the LLM once to fix a Python execution error using only available packages."""
+        repair_prompt = (
+            f"User request: {user_prompt}\n\n"
+            f"This Python code failed:\n```python\n{code}\n```\n\n"
+            f"Error:\n{stderr}\n\n"
+            "Fix the error using ONLY Python standard library (e.g. wave, struct, math, json, csv) "
+            "or pre-installed packages (numpy, pandas, matplotlib, seaborn, openpyxl, reportlab, python-docx, PIL). "
+            "Return ONLY the complete corrected Python code inside a ```python ... ``` block."
+        )
+        try:
+            reply = self.provider.generate(
+                model=model,
+                prompt=repair_prompt,
+                system_prompt="You are a Python debugging assistant. Output only valid, runnable Python code.",
+            )
+            match = re.search(r"```python\s*(.*?)\s*```", reply or "", re.DOTALL)
+            if match:
+                return match.group(1).strip()
+            cleaned = (reply or "").strip()
+            if cleaned and not cleaned.startswith("{") and "Error" not in cleaned[:20]:
+                return cleaned
+        except Exception:
+            pass
+        return None

@@ -8,7 +8,7 @@ class IConversationRepository(ABC):
         pass
 
     @abstractmethod
-    def create(self, conv_id: str, title: str, user_id: int, project_id: Optional[str] = None) -> Any:
+    def create(self, conv_id: str, title: str, user_id: int, project_id: Optional[str] = None, workspace_id: Optional[str] = None) -> Any:
         """Create a new conversation."""
         pass
 
@@ -43,7 +43,16 @@ class IConversationRepository(ABC):
         pass
 
     @abstractmethod
-    def add_message(self, conv_id: str, sender: str, content: str, tokens_count: int = 0) -> Any:
+    def add_message(
+        self,
+        conv_id: str,
+        sender: str,
+        content: str,
+        tokens_count: int = 0,
+        is_pinned: Optional[int] = None,
+        workspace_id: Optional[str] = None,
+        model_name: Optional[str] = None,
+    ) -> Any:
         """Add message to a conversation."""
         pass
 
@@ -178,7 +187,10 @@ class IArtifactRepository(ABC):
         code_content: str,
         stdout: Optional[str],
         stderr: Optional[str],
-        exit_code: Optional[int]
+        exit_code: Optional[int],
+        conversation_id: Optional[str] = None,
+        message_id: Optional[int] = None,
+        workspace_id: Optional[str] = None,
     ) -> Any:
         """Save an execution log record."""
         pass

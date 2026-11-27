@@ -16,6 +16,7 @@ Phase 4+:
 
 from __future__ import annotations
 
+import contextvars
 import threading
 import time
 import uuid
@@ -57,7 +58,10 @@ class RuntimeCoordinator:
     ) -> None:
         self.paths = paths or get_paths()
         self.settings = settings or get_settings()
-        self.model_service = model_service
+        self._fallback_model_service = model_service
+        self._ctx_model_service: contextvars.ContextVar[Any] = contextvars.ContextVar(
+            f"mimir_model_service_{id(self)}", default=None
+        )
 
         # ── Infrastructure (Phase 1) ─────────────────────────────────
         self.monitor = ResourceMonitor()
@@ -109,9 +113,25 @@ class RuntimeCoordinator:
             "plugins": self.plugin_loader.list_manifests(),
         }
 
+    @property
+    def model_service(self) -> Any:
+        ctx_ms = self._ctx_model_service.get()
+        if ctx_ms is not None:
+            return ctx_ms
+        return self._fallback_model_service
+
+    @model_service.setter
+    def model_service(self, value: Any) -> None:
+        self._ctx_model_service.set(value)
+        if value is not None or self._fallback_model_service is not None:
+            self._fallback_model_service = value
+
     def bind_model_service(self, model_service: Any) -> None:
-        """Attach a request-scoped ModelService (repos need a live DB session)."""
-        self.model_service = model_service
+        """Attach a request-scoped ModelService (context-local so concurrent requests don't collide)."""
+        self._ctx_model_service.set(model_service)
+        if model_service is None:
+            # Clear fallback only if not initialized with a permanent mock/service
+            self._fallback_model_service = None
 
     # ── Session lifecycle ───────────────────────────────────────────
 
@@ -133,31 +153,31 @@ class RuntimeCoordinator:
 
     # ── Model lifecycle (delegates to ModelService) ─────────────────
 
-    def sync_models_to_db(self) -> None:
+    def sync_models_to_db(self, model_service: Any = None) -> None:
         """Lazy: called when inference / status needs fresh Ollama tags."""
-        self._require_model_service().sync_models_to_db()
+        self._require_model_service(model_service).sync_models_to_db()
 
-    def detect_hardware(self) -> Dict[str, Any]:
-        return self._require_model_service().detect_hardware()
+    def detect_hardware(self, model_service: Any = None) -> Dict[str, Any]:
+        return self._require_model_service(model_service).detect_hardware()
 
-    def trigger_background_download(self, model_name: str) -> None:
-        self._require_model_service().trigger_background_download(model_name)
+    def trigger_background_download(self, model_name: str, model_service: Any = None) -> None:
+        self._require_model_service(model_service).trigger_background_download(model_name)
 
-    def prepare_model(self, active_model: str) -> None:
+    def prepare_model(self, active_model: str, model_service: Any = None) -> None:
         """
         Prepare VRAM for inference: unload others, track active model.
         Called only when inference is about to begin (lazy load).
         """
-        ms = self._require_model_service()
+        ms = self._require_model_service(model_service)
         ms.unload_other_models(active_model)
         with self._lock:
             self._active_model = active_model
             self._last_inference_at = time.time()
         self.monitor.set_loaded_model(active_model)
 
-    def unload_other_models(self, active_model: Optional[str] = None) -> None:
+    def unload_other_models(self, active_model: Optional[str] = None, model_service: Any = None) -> None:
         """Compatibility wrapper used by orchestrator / shutdown."""
-        self._require_model_service().unload_other_models(active_model)
+        self._require_model_service(model_service).unload_other_models(active_model)
         with self._lock:
             self._active_model = active_model
         self.monitor.set_loaded_model(active_model)
@@ -173,8 +193,9 @@ class RuntimeCoordinator:
             if idle_for < self.settings.idle_unload_delay_s:
                 return
             model = self._active_model
-        if self.model_service is not None:
-            self.model_service.unload_other_models(None)
+        ms = self.model_service
+        if ms is not None:
+            ms.unload_other_models(None)
             with self._lock:
                 self._active_model = None
             self.monitor.set_loaded_model(None)
@@ -251,10 +272,11 @@ class RuntimeCoordinator:
 
     # ── Internals ───────────────────────────────────────────────────
 
-    def _require_model_service(self) -> Any:
-        if self.model_service is None:
+    def _require_model_service(self, model_service: Any = None) -> Any:
+        ms = model_service if model_service is not None else self.model_service
+        if ms is None:
             raise RuntimeError("RuntimeCoordinator has no ModelService bound")
-        return self.model_service
+        return ms
 
 
 # Process-wide coordinator (bound to request-scoped ModelService as needed)

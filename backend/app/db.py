@@ -5,7 +5,20 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import create_engine, Column, Integer, String, Text, DateTime, ForeignKey, Float, Boolean, text
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    create_engine,
+    event,
+    text,
+)
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, relationship, Session
 
@@ -51,11 +64,13 @@ class Conversation(Base):
 class Message(Base):
     __tablename__ = "messages"
     id = Column(Integer, primary_key=True, index=True)
-    conversation_id = Column(String, ForeignKey("conversations.id"), index=True)
+    conversation_id = Column(String, ForeignKey("conversations.id", ondelete="CASCADE"), index=True)
+    workspace_id = Column(String, ForeignKey("workspaces.id", ondelete="SET NULL"), nullable=True, index=True)
     sender = Column(String)  # 'user' or 'assistant'
     content = Column(Text)
     tokens_count = Column(Integer, default=0)
     is_pinned = Column(Integer, default=0)
+    model_name = Column(String, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     conversation = relationship("Conversation", back_populates="messages")
@@ -64,6 +79,7 @@ class Message(Base):
 
 class Memory(Base):
     __tablename__ = "memory"
+    __table_args__ = (UniqueConstraint("user_id", "key", name="uq_memory_user_key"),)
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"))
     key = Column(String, index=True)
@@ -173,6 +189,9 @@ class Download(Base):
 class ExecutionHistory(Base):
     __tablename__ = "execution_history"
     id = Column(Integer, primary_key=True, index=True)
+    conversation_id = Column(String, ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True, index=True)
+    message_id = Column(Integer, ForeignKey("messages.id", ondelete="SET NULL"), nullable=True, index=True)
+    workspace_id = Column(String, ForeignKey("workspaces.id", ondelete="SET NULL"), nullable=True, index=True)
     command = Column(String)
     code_content = Column(Text)
     stdout = Column(Text, nullable=True)
@@ -196,7 +215,7 @@ class WorkingMemoryLog(Base):
     """
     __tablename__ = "working_memory_log"
     id = Column(Integer, primary_key=True, index=True)
-    conversation_id = Column(String, ForeignKey("conversations.id"), index=True, nullable=True)
+    conversation_id = Column(String, ForeignKey("conversations.id", ondelete="CASCADE"), index=True, nullable=True)
     session_id = Column(String, index=True, nullable=True)   # RuntimeCoordinator session
     key = Column(String)
     value = Column(Text)
@@ -220,7 +239,7 @@ class EpisodicMemory(Base):
     __tablename__ = "episodic_memory"
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), index=True)
-    conversation_id = Column(String, ForeignKey("conversations.id"), nullable=True, index=True)
+    conversation_id = Column(String, ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True, index=True)
     summary = Column(Text)                          # AI-generated session summary
     topics = Column(Text, nullable=True)            # JSON array: ["fastapi", "jwt", "python"]
     sentiment = Column(String, nullable=True)       # "positive" | "neutral" | "negative"
@@ -246,6 +265,7 @@ class EntityMemory(Base):
     Phase 6: EntityExtractor writes records here during post-conversation processing.
     """
     __tablename__ = "entity_memory"
+    __table_args__ = (UniqueConstraint("user_id", "entity_name", name="uq_entity_memory_user_name"),)
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), index=True)
     entity_name = Column(String, index=True)
@@ -258,6 +278,18 @@ class EntityMemory(Base):
 
 
 
+def _configure_sqlite_connection(dbapi_connection, _connection_record) -> None:
+    """Enforce foreign keys and WAL concurrency pragmas on every SQLite connection."""
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA busy_timeout=5000")
+        cursor.execute("PRAGMA synchronous=NORMAL")
+    finally:
+        cursor.close()
+
+
 def _get_engine():
     global _engine, _SessionLocal
     if _engine is None:
@@ -267,8 +299,10 @@ def _get_engine():
         paths.ensure_directories()
         _engine = create_engine(
             paths.database_url,
-            connect_args={"check_same_thread": False},
+            connect_args={"check_same_thread": False, "timeout": 30},
         )
+        if _engine.dialect.name == "sqlite":
+            event.listen(_engine, "connect", _configure_sqlite_connection)
         _SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=_engine)
     return _engine
 
@@ -311,54 +345,178 @@ def ensure_db_ready() -> None:
 
 
 def _migrate_schema(eng) -> None:
-    """Add columns/tables for existing SQLite databases without Alembic."""
+    """Add columns, indexes, and constraints for existing SQLite databases without Alembic."""
     with eng.connect() as conn:
+        table_names = set(eng.dialect.get_table_names(conn))
+
         def _columns(table: str) -> set:
             rows = conn.execute(text(f"PRAGMA table_info({table})")).fetchall()
             return {r[1] for r in rows}
 
-        artifact_cols = {
-            "artifact_uuid": "VARCHAR",
-            "workspace_id": "VARCHAR",
-            "mime_type": "VARCHAR",
-            "provider": "VARCHAR",
-            "status": "VARCHAR DEFAULT 'ready'",
-            "thumbnail_path": "VARCHAR",
-            "original_prompt": "TEXT",
-            "enhanced_prompt": "TEXT",
-            "execution_plan_json": "TEXT",
-            "model_name": "VARCHAR",
-            "intelligence_json": "TEXT",
-            "version": "INTEGER DEFAULT 1",
-            "validation_status": "VARCHAR",
-        }
-        if "generated_artifacts" in eng.dialect.get_table_names(conn):
-            existing = _columns("generated_artifacts")
-            for col, col_type in artifact_cols.items():
+        def _add_missing_columns(table: str, cols: dict) -> None:
+            if table not in table_names:
+                return
+            existing = _columns(table)
+            for col, col_type in cols.items():
                 if col not in existing:
-                    conn.execute(text(f"ALTER TABLE generated_artifacts ADD COLUMN {col} {col_type}"))
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {col_type}"))
 
-        conv_cols = {"workspace_id": "VARCHAR"}
-        if "conversations" in eng.dialect.get_table_names(conn):
-            existing = _columns("conversations")
-            for col, col_type in conv_cols.items():
-                if col not in existing:
-                    conn.execute(text(f"ALTER TABLE conversations ADD COLUMN {col} {col_type}"))
+        _add_missing_columns(
+            "generated_artifacts",
+            {
+                "artifact_uuid": "VARCHAR",
+                "workspace_id": "VARCHAR",
+                "mime_type": "VARCHAR",
+                "provider": "VARCHAR",
+                "status": "VARCHAR DEFAULT 'ready'",
+                "thumbnail_path": "VARCHAR",
+                "original_prompt": "TEXT",
+                "enhanced_prompt": "TEXT",
+                "execution_plan_json": "TEXT",
+                "model_name": "VARCHAR",
+                "intelligence_json": "TEXT",
+                "version": "INTEGER DEFAULT 1",
+                "validation_status": "VARCHAR",
+            },
+        )
+        _add_missing_columns("conversations", {"workspace_id": "VARCHAR"})
+        _add_missing_columns("managed_files", {"extracted_text": "TEXT"})
+        _add_missing_columns(
+            "messages",
+            {
+                "is_pinned": "INTEGER DEFAULT 0",
+                "workspace_id": "VARCHAR",
+                "model_name": "VARCHAR",
+            },
+        )
+        _add_missing_columns(
+            "execution_history",
+            {
+                "conversation_id": "VARCHAR",
+                "message_id": "INTEGER",
+                "workspace_id": "VARCHAR",
+            },
+        )
 
-        managed_file_cols = {"extracted_text": "TEXT"}
-        if "managed_files" in eng.dialect.get_table_names(conn):
-            existing = _columns("managed_files")
-            for col, col_type in managed_file_cols.items():
-                if col not in existing:
-                    conn.execute(text(f"ALTER TABLE managed_files ADD COLUMN {col} {col_type}"))
+        # Deduplicate rows before creating unique composite indexes on upgraded DBs
+        if "memory" in table_names:
+            conn.execute(
+                text(
+                    "DELETE FROM memory WHERE id NOT IN ("
+                    "SELECT MAX(id) FROM memory GROUP BY user_id, key)"
+                )
+            )
+        if "entity_memory" in table_names:
+            conn.execute(
+                text(
+                    "DELETE FROM entity_memory WHERE id NOT IN ("
+                    "SELECT MAX(id) FROM entity_memory GROUP BY user_id, entity_name)"
+                )
+            )
 
-        msg_cols = {"is_pinned": "INTEGER DEFAULT 0"}
-        if "messages" in eng.dialect.get_table_names(conn):
-            existing = _columns("messages")
-            for col, col_type in msg_cols.items():
-                if col not in existing:
-                    conn.execute(text(f"ALTER TABLE messages ADD COLUMN {col} {col_type}"))
+        # Ensure indexes exist even when columns were added via ALTER TABLE
+        index_statements = [
+            ("conversations", "CREATE INDEX IF NOT EXISTS ix_conversations_workspace_id ON conversations (workspace_id)"),
+            ("conversations", "CREATE INDEX IF NOT EXISTS ix_conversations_project_id ON conversations (project_id)"),
+            ("generated_artifacts", "CREATE UNIQUE INDEX IF NOT EXISTS ix_generated_artifacts_artifact_uuid ON generated_artifacts (artifact_uuid)"),
+            ("generated_artifacts", "CREATE INDEX IF NOT EXISTS ix_generated_artifacts_workspace_id ON generated_artifacts (workspace_id)"),
+            ("generated_artifacts", "CREATE INDEX IF NOT EXISTS ix_generated_artifacts_message_id ON generated_artifacts (message_id)"),
+            ("messages", "CREATE INDEX IF NOT EXISTS ix_messages_workspace_id ON messages (workspace_id)"),
+            ("execution_history", "CREATE INDEX IF NOT EXISTS ix_execution_history_conversation_id ON execution_history (conversation_id)"),
+            ("execution_history", "CREATE INDEX IF NOT EXISTS ix_execution_history_message_id ON execution_history (message_id)"),
+            ("execution_history", "CREATE INDEX IF NOT EXISTS ix_execution_history_workspace_id ON execution_history (workspace_id)"),
+            ("memory", "CREATE UNIQUE INDEX IF NOT EXISTS uq_memory_user_key ON memory (user_id, key)"),
+            ("entity_memory", "CREATE UNIQUE INDEX IF NOT EXISTS uq_entity_memory_user_name ON entity_memory (user_id, entity_name)"),
+        ]
+        for tbl, stmt in index_statements:
+            if tbl in table_names:
+                conn.execute(text(stmt))
+
         conn.commit()
+
+
+def _repair_and_backfill_data(db: Session, paths) -> None:
+    """Repair stale/null fields and backfill workspace/token/artifact metadata idempotently."""
+    import json
+    import uuid
+    from pathlib import Path
+    from app.utils.tokenizer import count_tokens
+
+    # 1. Backfill conversations.workspace_id -> default workspace
+    default_ws = (
+        db.query(Workspace).filter(Workspace.is_default.is_(True)).first()
+        or db.query(Workspace).order_by(Workspace.created_at.asc()).first()
+    )
+    if default_ws:
+        convs_without_ws = (
+            db.query(Conversation).filter(Conversation.workspace_id.is_(None)).all()
+        )
+        for conv in convs_without_ws:
+            conv.workspace_id = default_ws.id
+
+        # Backfill messages.workspace_id from conversation or default workspace
+        msgs_without_ws = (
+            db.query(Message).filter(Message.workspace_id.is_(None)).all()
+        )
+        for msg in msgs_without_ws:
+            conv = db.query(Conversation).filter(Conversation.id == msg.conversation_id).first()
+            msg.workspace_id = (conv.workspace_id if conv and conv.workspace_id else default_ws.id)
+
+    # 2. Backfill missing tokens_count on existing messages
+    msgs_missing_tokens = (
+        db.query(Message)
+        .filter((Message.tokens_count.is_(None)) | (Message.tokens_count <= 0))
+        .all()
+    )
+    for msg in msgs_missing_tokens:
+        if msg.content:
+            msg.tokens_count = count_tokens(msg.content)
+
+    # 3. Repair generated_artifacts metadata
+    artifacts = db.query(GeneratedArtifact).all()
+    for art in artifacts:
+        if not art.artifact_uuid:
+            art.artifact_uuid = str(uuid.uuid4())
+        if not art.workspace_id and default_ws:
+            art.workspace_id = default_ws.id
+
+        intel = None
+        if art.intelligence_json:
+            try:
+                intel = json.loads(art.intelligence_json)
+            except Exception:
+                intel = None
+
+        if not art.model_name and isinstance(intel, dict) and intel.get("model"):
+            art.model_name = intel["model"]
+        if not art.model_name and art.message_id:
+            msg = db.query(Message).filter(Message.id == art.message_id).first()
+            if msg and msg.model_name:
+                art.model_name = msg.model_name
+
+        if art.validation_status in (None, "pending"):
+            # Verify file exists and is non-empty in artifacts_dir before marking passed
+            candidate = Path(paths.artifacts_dir) / art.file_name
+            if candidate.is_file() and candidate.stat().st_size > 0:
+                art.validation_status = "passed"
+                if isinstance(intel, dict) and intel.get("validation_status") in (None, "pending"):
+                    intel["validation_status"] = "passed"
+                    art.intelligence_json = json.dumps(intel)
+
+    # 4. Sync users.name <-> settings.user_name
+    user_row = db.query(User).filter(User.id == 1).first()
+    name_setting = db.query(Setting).filter(Setting.key == "user_name").first()
+    if user_row and name_setting:
+        if user_row.name == "User" and name_setting.value and name_setting.value != "User":
+            user_row.name = name_setting.value
+        elif name_setting.value == "User" and user_row.name and user_row.name != "User":
+            name_setting.value = user_row.name
+
+    # 5. Keep llama3.2:1b catalog scores up to date on existing DBs
+    llama1b = db.query(ModelCatalog).filter(ModelCatalog.name == "llama3.2:1b").first()
+    if llama1b and (llama1b.score_reasoning < 65.0 or llama1b.score_conversational < 85.0):
+        llama1b.score_reasoning = 65.0
+        llama1b.score_conversational = 85.0
 
 
 def init_db() -> None:
@@ -517,6 +675,8 @@ def init_db() -> None:
             ]
             db.bulk_save_objects(catalog_seeds)
 
+        db.flush()
+        _repair_and_backfill_data(db, paths)
         db.commit()
     finally:
         db.close()

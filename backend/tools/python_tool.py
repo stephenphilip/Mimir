@@ -39,8 +39,13 @@ class PythonTool(ITool):
     @classmethod
     def description(cls) -> str:
         return (
-            "Execute arbitrary python code. Use this for data processing, math, fetching APIs, or any logic. "
-            "IMPORTANT: If the user asks to create or generate a file (like Excel/spreadsheet, CSV, PDF, or image), your python script MUST write/save the file to the current directory (e.g. using df.to_excel('filename.xlsx'), df.to_csv('filename.csv'), or saving the image). "
+            "Execute arbitrary python code. Use this for data processing, math, audio/file generation, or any logic. "
+            "AVAILABLE PACKAGES ONLY: Python standard library (including wave, struct, math, random, json, csv, sqlite3, pathlib) "
+            "and pre-installed packages: numpy, pandas, matplotlib, seaborn, openpyxl, reportlab, fpdf, python-docx, PIL (Pillow), pypdf. "
+            "Do NOT import unavailable third-party packages such as soundfile, pyaudio, pydub, scipy, pygame, or cv2; "
+            "use the standard library (for example, use built-in 'wave' + 'struct' or 'numpy' for audio/WAV files). "
+            "IMPORTANT: If the user asks to create or generate a file (like Excel/spreadsheet, CSV, PDF, WAV, or image), your python script MUST write/save the file to the current directory "
+            "(e.g. df.to_excel('filename.xlsx'), df.to_csv('filename.csv'), or wave.open('tone.wav', 'wb')). "
             "Do NOT just print the data or DataFrame; you MUST write/save the file to disk using Python."
         )
 
@@ -76,16 +81,24 @@ class PythonTool(ITool):
 
         venv_python = self._resolve_python()
 
-        # Record execution start time to detect created/modified files
-        import time
-        start_time = time.time() - 2.0
-        
-        # Write temporary script file inside workspace
+        # Snapshot existing files before execution so we only detect files created/modified by this run
+        files_before: Dict[str, float] = {}
+        for name in os.listdir(self.artifacts_dir):
+            if name.startswith("."):
+                continue
+            fp = os.path.join(self.artifacts_dir, name)
+            if os.path.isfile(fp):
+                files_before[name] = os.path.getmtime(fp)
+
+        # Write temporary script file inside workspace (normalized & indent-healed)
+        from app.extensions.code_prepare import prepare_execution_code
+
+        prepared_code = prepare_execution_code(code, self.artifacts_dir)
         temp_script_name = f"run_{uuid.uuid4().hex}.py"
         temp_script_path = os.path.join(self.workspace_dir, temp_script_name)
-        
+
         with open(temp_script_path, "w", encoding="utf-8") as f:
-            f.write(code)
+            f.write(prepared_code)
 
         stdout_content = ""
         stderr_content = ""
@@ -121,40 +134,73 @@ class PythonTool(ITool):
         # Scan folder after run to detect newly created or modified files
         new_files = []
         for file_name in os.listdir(self.artifacts_dir):
+            if file_name.startswith("."):
+                continue
             file_path = os.path.join(self.artifacts_dir, file_name)
             if not os.path.isfile(file_path):
                 continue
             try:
                 mtime = os.path.getmtime(file_path)
-                if mtime >= start_time:
+                if file_name not in files_before or mtime > files_before[file_name]:
                     new_files.append(file_name)
             except Exception:
                 pass
-        
+
         artifacts_records = []
+        if exit_code != 0:
+            # Remove newly created partial/corrupt files from failed runs
+            for file_name in new_files:
+                if file_name not in files_before:
+                    try:
+                        os.remove(os.path.join(self.artifacts_dir, file_name))
+                    except Exception:
+                        pass
+            return {
+                "success": False,
+                "stdout": stdout_content,
+                "stderr": stderr_content,
+                "exit_code": exit_code,
+                "artifacts": [],
+            }
+
         assistant_message_id = context.execution_metadata.get("assistant_message_id")
-        
+        workspace_id = context.execution_metadata.get("workspace_id")
+
+        from app.creator.mime import mime_for_filename
+
         for file_name in new_files:
             file_path = os.path.join(self.artifacts_dir, file_name)
             _, ext = os.path.splitext(file_name)
             file_type = ext.lower().replace(".", "")
             file_size = os.path.getsize(file_path)
+            if file_size <= 0:
+                continue
 
             # Create artifact using repository
             artifact = self.artifact_repo.create(
                 message_id=assistant_message_id,
                 file_name=file_name,
-                file_path=f"/artifacts/{file_name}", # Web accessible path
+                file_path=f"/artifacts/{file_name}",  # Web accessible path
                 file_type=file_type,
-                file_size=file_size
+                file_size=file_size,
+                artifact_uuid=str(uuid.uuid4()),
+                mime_type=mime_for_filename(file_name),
+                provider="python_execution",
+                workspace_id=workspace_id,
+                model_name=context.selected_model,
+                validation_status="passed",
             )
-            
+
             artifact_dict = {
                 "id": artifact.id,
+                "artifact_id": getattr(artifact, "artifact_uuid", None) or artifact.id,
                 "file_name": artifact.file_name,
                 "file_path": artifact.file_path,
                 "file_type": artifact.file_type,
-                "file_size": artifact.file_size
+                "file_size": artifact.file_size,
+                "mime_type": getattr(artifact, "mime_type", None),
+                "provider": getattr(artifact, "provider", None),
+                "workspace_id": getattr(artifact, "workspace_id", None),
             }
             artifacts_records.append(artifact_dict)
             context.generated_artifacts.append(artifact_dict)

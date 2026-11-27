@@ -9,11 +9,17 @@ class SummarizerAgent:
     and extracting key topics for Episodic Memory.
     """
     
-    def __init__(self, conversation_repo: IConversationRepository, episodic_repo: IEpisodicRepository, provider: OllamaProvider):
+    def __init__(
+        self,
+        conversation_repo: IConversationRepository,
+        episodic_repo: IEpisodicRepository,
+        provider: OllamaProvider,
+        model: Optional[str] = None,
+    ):
         self.conversation_repo = conversation_repo
         self.episodic_repo = episodic_repo
         self.provider = provider
-        self.model = "llama3.2:1b" # Default fast model for summarization
+        self.model = model or "llama3.2:1b"
 
     def summarize_conversation(self, conversation_id: str, user_id: int = 1) -> Optional[dict]:
         """Reads a conversation, summarizes it, and saves to EpisodicMemory."""

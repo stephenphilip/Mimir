@@ -2,17 +2,44 @@
 
 from __future__ import annotations
 
+import ast
 import re
+import textwrap
 from typing import List
+
+
+def _heal_unexpected_indents(code: str) -> str:
+    """Fix stray unexpected leading spaces injected by LLMs inside JSON code strings."""
+    cleaned = textwrap.dedent(code).strip()
+    lines = cleaned.splitlines()
+    for _ in range(25):
+        candidate = "\n".join(lines)
+        try:
+            ast.parse(candidate)
+            return candidate
+        except IndentationError as exc:
+            msg = (exc.msg or "").lower()
+            lineno = exc.lineno or 0
+            if "unexpected indent" in msg and 1 <= lineno <= len(lines):
+                idx = lineno - 1
+                stripped = lines[idx].lstrip()
+                if stripped == lines[idx]:
+                    break
+                lines[idx] = stripped
+                continue
+            break
+        except SyntaxError:
+            break
+    return "\n".join(lines)
 
 
 def prepare_execution_code(code: str, artifacts_dir: str) -> str:
     """
-    Inject cwd, fix common import mistakes (FPDF, pandas, matplotlib).
+    Normalize indentation and inject cwd / common missing imports (FPDF, pandas, matplotlib).
 
-    LLMs often write `import fpdf` then `FPDF()` or omit imports entirely.
+    LLMs often write `import fpdf` then `FPDF()`, omit imports, or add stray spaces in JSON strings.
     """
-    body = code.strip()
+    body = _heal_unexpected_indents(code)
     preamble: List[str] = [
         "# --- Mimir execution bootstrap (auto-injected) ---",
         "import os",

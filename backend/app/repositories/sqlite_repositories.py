@@ -18,6 +18,7 @@ import re
 from ..db import (
     Conversation, Message, Memory, InstalledModel, Download, GeneratedArtifact,
     Setting, User, ExecutionHistory, Workspace, ManagedFile, ModelCatalog,
+    EpisodicMemory, EntityMemory, WorkingMemoryLog,
 )
 
 def is_correction(content: str) -> bool:
@@ -42,8 +43,39 @@ class SQLiteConversationRepository(IConversationRepository):
     def get_by_id(self, conv_id: str) -> Optional[Conversation]:
         return self.db.query(Conversation).filter(Conversation.id == conv_id).first()
 
-    def create(self, conv_id: str, title: str, user_id: int, project_id: Optional[str] = None) -> Conversation:
-        conv = Conversation(id=conv_id, title=title, user_id=user_id, project_id=project_id)
+    def _resolve_valid_workspace_id(self, workspace_id: Optional[str]) -> Optional[str]:
+        if workspace_id:
+            exists = self.db.query(Workspace.id).filter(Workspace.id == workspace_id).first()
+            if exists:
+                return workspace_id
+        default_ws = (
+            self.db.query(Workspace.id).filter(Workspace.is_default.is_(True)).first()
+            or self.db.query(Workspace.id).order_by(Workspace.created_at.asc()).first()
+        )
+        return default_ws[0] if default_ws else None
+
+    def _ensure_default_user(self, user_id: int) -> None:
+        if not self.db.query(User.id).filter(User.id == user_id).first():
+            self.db.add(User(id=user_id, name="User"))
+            self.db.flush()
+
+    def create(
+        self,
+        conv_id: str,
+        title: str,
+        user_id: int,
+        project_id: Optional[str] = None,
+        workspace_id: Optional[str] = None,
+    ) -> Conversation:
+        self._ensure_default_user(user_id)
+        resolved_ws = self._resolve_valid_workspace_id(workspace_id)
+        conv = Conversation(
+            id=conv_id,
+            title=title,
+            user_id=user_id,
+            project_id=project_id,
+            workspace_id=resolved_ws,
+        )
         self.db.add(conv)
         self.db.commit()
         self.db.refresh(conv)
@@ -61,6 +93,20 @@ class SQLiteConversationRepository(IConversationRepository):
     def delete(self, conv_id: str) -> bool:
         conv = self.get_by_id(conv_id)
         if conv:
+            msg_ids = [r[0] for r in self.db.query(Message.id).filter(Message.conversation_id == conv_id).all()]
+            if msg_ids:
+                self.db.query(ExecutionHistory).filter(ExecutionHistory.message_id.in_(msg_ids)).update(
+                    {ExecutionHistory.message_id: None}, synchronize_session=False
+                )
+            self.db.query(ExecutionHistory).filter(ExecutionHistory.conversation_id == conv_id).update(
+                {ExecutionHistory.conversation_id: None}, synchronize_session=False
+            )
+            self.db.query(EpisodicMemory).filter(EpisodicMemory.conversation_id == conv_id).update(
+                {EpisodicMemory.conversation_id: None}, synchronize_session=False
+            )
+            self.db.query(WorkingMemoryLog).filter(WorkingMemoryLog.conversation_id == conv_id).delete(
+                synchronize_session=False
+            )
             self.db.delete(conv)
             self.db.commit()
             return True
@@ -76,40 +122,70 @@ class SQLiteConversationRepository(IConversationRepository):
             self.db.commit()
 
     def get_messages(self, conv_id: str, limit: Optional[int] = None) -> List[Message]:
-        query = self.db.query(Message).filter(Message.conversation_id == conv_id).order_by(Message.created_at.asc())
+        query = (
+            self.db.query(Message)
+            .filter(Message.conversation_id == conv_id)
+            .order_by(Message.created_at.asc(), Message.id.asc())
+        )
         if limit:
-            # Note: to get the last N messages in ascending order, we get the last N sorted by desc, then reverse
-            query = self.db.query(Message).filter(Message.conversation_id == conv_id)\
-                             .order_by(Message.created_at.desc()).limit(limit)
+            # Get the last N messages deterministically, then reverse into ascending order
+            query = (
+                self.db.query(Message)
+                .filter(Message.conversation_id == conv_id)
+                .order_by(Message.created_at.desc(), Message.id.desc())
+                .limit(limit)
+            )
             messages = query.all()
             messages.reverse()
             return messages
         return query.all()
 
-    def add_message(self, conv_id: str, sender: str, content: str, tokens_count: int = 0, is_pinned: Optional[int] = None) -> Message:
+    def add_message(
+        self,
+        conv_id: str,
+        sender: str,
+        content: str,
+        tokens_count: int = 0,
+        is_pinned: Optional[int] = None,
+        workspace_id: Optional[str] = None,
+        model_name: Optional[str] = None,
+    ) -> Message:
         if tokens_count <= 0 and content:
             from app.utils.tokenizer import count_tokens
             tokens_count = count_tokens(content)
-            
+
         if is_pinned is None:
             is_pinned = 0
             if sender == "user" and is_correction(content):
                 is_pinned = 1
 
+        conv = self.get_by_id(conv_id)
+        resolved_ws = self._resolve_valid_workspace_id(workspace_id or (conv.workspace_id if conv else None))
+        if not conv:
+            self._ensure_default_user(1)
+            conv = Conversation(
+                id=conv_id,
+                title="New Chat",
+                user_id=1,
+                workspace_id=resolved_ws,
+            )
+            self.db.add(conv)
+            self.db.flush()
+        else:
+            conv.updated_at = datetime.utcnow()
+            if not conv.workspace_id and resolved_ws:
+                conv.workspace_id = resolved_ws
+
         message = Message(
             conversation_id=conv_id,
+            workspace_id=resolved_ws,
             sender=sender,
             content=content,
             tokens_count=tokens_count,
-            is_pinned=is_pinned
+            is_pinned=is_pinned,
+            model_name=model_name,
         )
         self.db.add(message)
-        
-        # Also update conversation updated_at
-        conv = self.get_by_id(conv_id)
-        if conv:
-            conv.updated_at = datetime.utcnow()
-            
         self.db.commit()
         self.db.refresh(message)
         return message
@@ -147,11 +223,15 @@ class SQLiteMemoryRepository(IMemoryRepository):
         user = self.db.query(User).filter(User.id == user_id).first()
         if user:
             user.name = name
-            self.db.commit()
         else:
-            new_user = User(id=user_id, name=name)
-            self.db.add(new_user)
-            self.db.commit()
+            self.db.add(User(id=user_id, name=name))
+        if user_id == 1:
+            setting = self.db.query(Setting).filter(Setting.key == "user_name").first()
+            if setting:
+                setting.value = name
+            else:
+                self.db.add(Setting(key="user_name", value=name))
+        self.db.commit()
 
 
 class SQLiteModelRepository(IModelRepository):
@@ -323,9 +403,30 @@ class SQLiteArtifactRepository(IArtifactRepository):
         code_content: str,
         stdout: Optional[str],
         stderr: Optional[str],
-        exit_code: Optional[int]
+        exit_code: Optional[int],
+        conversation_id: Optional[str] = None,
+        message_id: Optional[int] = None,
+        workspace_id: Optional[str] = None,
     ) -> ExecutionHistory:
+        valid_conv_id = (
+            conversation_id
+            if conversation_id and self.db.query(Conversation.id).filter(Conversation.id == conversation_id).first()
+            else None
+        )
+        valid_msg_id = (
+            message_id
+            if message_id and self.db.query(Message.id).filter(Message.id == message_id).first()
+            else None
+        )
+        valid_ws_id = (
+            workspace_id
+            if workspace_id and self.db.query(Workspace.id).filter(Workspace.id == workspace_id).first()
+            else None
+        )
         history = ExecutionHistory(
+            conversation_id=valid_conv_id,
+            message_id=valid_msg_id,
+            workspace_id=valid_ws_id,
             command=command,
             code_content=code_content,
             stdout=stdout,
@@ -589,7 +690,20 @@ class SQLiteEpisodicRepository(IEpisodicRepository):
         return self.db.query(EpisodicMemory).filter(EpisodicMemory.user_id == user_id).order_by(EpisodicMemory.created_at.desc()).limit(limit).all()
 
     def save(self, user_id: int, conversation_id: str, summary: str, topics: Optional[str] = None) -> Any:
-        from app.db import EpisodicMemory
+        existing = (
+            self.db.query(EpisodicMemory)
+            .filter(
+                EpisodicMemory.user_id == user_id,
+                EpisodicMemory.conversation_id == conversation_id,
+            )
+            .first()
+        )
+        if existing:
+            existing.summary = summary
+            existing.topics = topics
+            self.db.commit()
+            self.db.refresh(existing)
+            return existing
         memory = EpisodicMemory(
             user_id=user_id,
             conversation_id=conversation_id,

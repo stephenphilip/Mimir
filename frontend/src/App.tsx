@@ -408,6 +408,25 @@ export default function App() {
               );
               setPipeline([...statusAcc]);
             } else if (payload.type === "error") {
+              if (contentAcc.trim()) {
+                const artifacts = mergeArtifacts(
+                  execAcc?.artifacts,
+                  parseArtifactsFromText(`${contentAcc}\n${execAcc?.stdout || ""}`)
+                );
+                setMessages((prev) => [
+                  ...prev,
+                  {
+                    sender: "assistant",
+                    content: stripDownloadPlaceholders(contentAcc),
+                    artifacts,
+                    executionResult: execAcc || undefined,
+                    created_at: new Date().toISOString(),
+                  },
+                ]);
+                setStreamText("");
+                setStreamExecution(null);
+                setPipeline([]);
+              }
               setStreamError(payload.message);
               setIsGenerating(false);
             } else if (payload.type === "done") {

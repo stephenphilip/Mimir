@@ -35,6 +35,10 @@ class IntentAgent(IAgent, IIntentService):
 Your task is to classify the user's prompt into exactly ONE of the following intents:
 {', '.join(self.valid_intents)}
 
+Rules:
+- Use "code_generation" ONLY when the user explicitly asks to write, generate, debug, or execute code/scripts/algorithms.
+- Use "general_reasoning" for greetings, introductions, conversational statements (even if they mention technologies like Python), or questions about prior messages/concepts.
+
 Return ONLY a valid JSON object with the following schema, and no other text:
 {{
   "intent": "<one of the exact intent strings above>",

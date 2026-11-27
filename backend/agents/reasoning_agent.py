@@ -17,18 +17,22 @@ class ReasoningAgent(IAgent):
     Selects the model, downloads it if needed, runs inference via provider, and yields SSE tokens.
     """
     def __init__(
-        self, 
-        model_selector: IModelSelector, 
-        provider: IProvider, 
-        runtime: Any, 
+        self,
+        model_selector: IModelSelector,
+        provider: IProvider,
+        runtime: Any,
         conversation_repo: IConversationRepository,
-        model_repo: IModelRepository
+        model_repo: IModelRepository,
+        workspace_repo: Optional[Any] = None,
+        model_service: Optional[Any] = None,
     ):
         self.model_selector = model_selector
         self.provider = provider
         self.runtime = runtime
         self.conversation_repo = conversation_repo
         self.model_repo = model_repo
+        self.workspace_repo = workspace_repo
+        self.model_service = model_service
 
     @property
     def agent_id(self) -> str:
@@ -38,16 +42,26 @@ class ReasoningAgent(IAgent):
         from config.settings import get_settings
         settings = get_settings()
 
+        ms_kwargs = {"model_service": self.model_service} if self.model_service is not None else {}
+
         yield _sse({"type": "status", "status": "Selecting best available model..."})
-        self.runtime.sync_models_to_db()
+        self.runtime.sync_models_to_db(**ms_kwargs)
 
         installed_models = self.model_repo.get_all_installed()
         available_model_names = [m.name for m in installed_models if m.status == "installed"]
-        hw = self.runtime.detect_hardware()
+        hw = self.runtime.detect_hardware(**ms_kwargs)
 
         active_model = self.model_selector.select_best_model(
             context, available_model_names, context.capabilities, hw
         )
+        ws_id = context.execution_metadata.get("workspace_id")
+        if ws_id and self.workspace_repo is not None:
+            try:
+                ws = self.workspace_repo.get_by_id(ws_id)
+                if ws and getattr(ws, "model", None) and ws.model in available_model_names:
+                    active_model = ws.model
+            except Exception:
+                pass
         context.selected_model = active_model
         context.selected_provider = "ollama"
 
@@ -67,7 +81,7 @@ class ReasoningAgent(IAgent):
                     "type": "status",
                     "status": f"Queuing recommended model for later: {ideal_for_pull}",
                 })
-                self.runtime.trigger_background_download(ideal_for_pull)
+                self.runtime.trigger_background_download(ideal_for_pull, **ms_kwargs)
                 yield _sse({
                     "type": "download_progress",
                     "model": ideal_for_pull,
@@ -78,7 +92,7 @@ class ReasoningAgent(IAgent):
                 "type": "status",
                 "status": f"No local models found. Downloading {active_model}...",
             })
-            self.runtime.trigger_background_download(active_model)
+            self.runtime.trigger_background_download(active_model, **ms_kwargs)
             while True:
                 self.model_repo.refresh()
                 inst = self.model_repo.get_by_name(active_model)
@@ -111,57 +125,27 @@ class ReasoningAgent(IAgent):
                     elif dl.status == "completed":
                         break
                 else:
-                    self.runtime.trigger_background_download(active_model)
+                    self.runtime.trigger_background_download(active_model, **ms_kwargs)
                 time.sleep(settings.download_poll_interval_s)
 
         yield _sse({
             "type": "status",
             "status": f"Preparing runtime for {active_model}...",
         })
-        self.runtime.prepare_model(active_model)
+        self.runtime.prepare_model(active_model, **ms_kwargs)
 
         yield _sse({
             "type": "status",
             "status": f"Generating response using {active_model}...",
         })
 
-        # Check for ambiguous relational nouns not present in history (Ambiguity Guard)
-        has_ambiguous = False
-        amb_word = None
-        if context.conversation:
-            conv_id = context.conversation.get("id")
-            if conv_id:
-                history_msgs = self.conversation_repo.get_messages(conv_id, limit=6)
-                # Exclude the last message which is the current query itself
-                history_text = " ".join([m.content.lower() for m in history_msgs[:-1]])
-                for word in ["father", "mother", "boss", "quidditch", "teacher"]:
-                    if word in context.prompt.lower():
-                        if word not in history_text:
-                            has_ambiguous = True
-                            amb_word = word
-                            break
-        else:
-            for word in ["father", "mother", "boss", "quidditch", "teacher"]:
-                if word in context.prompt.lower():
-                    has_ambiguous = True
-                    amb_word = word
-                    break
-
         assistant_content = ""
-        if has_ambiguous:
-            assistant_content = f"Could you please clarify which {amb_word} you are referring to?"
-            # Yield in small chunks to simulate streaming
-            for i in range(0, len(assistant_content), 4):
-                chunk = assistant_content[i:i+4]
+        system_prompt = context.execution_metadata.get("system_prompt", "")
+        user_prompt = context.execution_metadata.get("user_prompt", "")
+        with self.runtime.schedule_inference(active_model):
+            for chunk in self.provider.generate_stream(active_model, user_prompt, system_prompt):
+                assistant_content += chunk
                 yield _sse({"type": "content", "text": chunk})
-                time.sleep(0.01)
-        else:
-            system_prompt = context.execution_metadata.get("system_prompt", "")
-            user_prompt = context.execution_metadata.get("user_prompt", "")
-            with self.runtime.schedule_inference(active_model):
-                for chunk in self.provider.generate_stream(active_model, user_prompt, system_prompt):
-                    assistant_content += chunk
-                    yield _sse({"type": "content", "text": chunk})
 
         context.execution_metadata["assistant_response"] = assistant_content
 
@@ -171,7 +155,9 @@ class ReasoningAgent(IAgent):
                 assistant_message = self.conversation_repo.add_message(
                     conv_id=conv_id,
                     sender="assistant",
-                    content=assistant_content
+                    content=assistant_content,
+                    workspace_id=context.execution_metadata.get("workspace_id"),
+                    model_name=active_model,
                 )
                 context.execution_metadata["assistant_message_id"] = assistant_message.id
 

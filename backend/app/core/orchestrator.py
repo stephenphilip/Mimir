@@ -270,6 +270,7 @@ class Orchestrator:
                     message_id=assistant_message.id,
                     original_prompt=prompt,
                     execution_plan=context.execution_metadata.get("workflow_plan"),
+                    model_name=context.selected_model,
                 )
                 final_status = "completed" if exec_result.get("success") else "failed"
                 yield _sse({"type": "execution_status", "status": final_status})

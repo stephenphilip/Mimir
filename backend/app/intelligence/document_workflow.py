@@ -35,6 +35,7 @@ class DocumentWorkflow:
         original_prompt: Optional[str] = None,
         enhanced_prompt: Optional[str] = None,
         execution_plan: Optional[Dict[str, Any]] = None,
+        model_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         self._diag.log("execution", "DocumentWorkflow: building structured document")
         doc = self._builder.build(
@@ -67,8 +68,8 @@ class DocumentWorkflow:
             "execution_plan": execution_plan,
             "structured_document": doc.to_dict(),
             "provider": "document_renderer",
-            "model": None,
-            "validation_status": "pending",
+            "model": model_name,
+            "validation_status": "passed",
         }
 
         if self._creator_engine is None:
@@ -106,23 +107,26 @@ class DocumentWorkflow:
         )
 
         if result.success and result.artifact:
+            intelligence["validation_status"] = "passed"
+            artifact_record = result.artifact
             # Attach intelligence metadata if engine supports it
             if hasattr(self._creator_engine, "_inner"):
                 inner = self._creator_engine._inner
                 if hasattr(inner, "_artifact_manager") and hasattr(
                     inner._artifact_manager, "attach_intelligence"
                 ):
-                    inner._artifact_manager.attach_intelligence(
+                    updated = inner._artifact_manager.attach_intelligence(
                         result.artifact.artifact_id, intelligence
                     )
-            intelligence["validation_status"] = "passed"
-            self._diag.log("artifact", f"Document registered: {result.artifact.filename}")
+                    if updated is not None:
+                        artifact_record = updated
+            self._diag.log("artifact", f"Document registered: {artifact_record.filename}")
             return {
                 "success": True,
-                "stdout": f"Generated {result.artifact.filename}",
+                "stdout": f"Generated {artifact_record.filename}",
                 "stderr": "",
                 "exit_code": 0,
-                "artifacts": [result.artifact.to_dict()],
+                "artifacts": [artifact_record.to_dict()],
                 "structured_document": doc.to_dict(),
                 "execution_status": "completed",
             }

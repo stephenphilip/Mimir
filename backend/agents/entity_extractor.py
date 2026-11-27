@@ -9,11 +9,17 @@ class EntityExtractorAgent:
     from past conversations and writing them to EntityMemory.
     """
     
-    def __init__(self, conversation_repo: IConversationRepository, entity_repo: IEntityRepository, provider: OllamaProvider):
+    def __init__(
+        self,
+        conversation_repo: IConversationRepository,
+        entity_repo: IEntityRepository,
+        provider: OllamaProvider,
+        model: Optional[str] = None,
+    ):
         self.conversation_repo = conversation_repo
         self.entity_repo = entity_repo
         self.provider = provider
-        self.model = "llama3.2:1b" # Default fast model for extraction
+        self.model = model or "llama3.2:1b"
 
     def extract_entities(self, conversation_id: str, user_id: int = 1) -> Optional[list]:
         """Reads a conversation, extracts entities, and saves them to EntityMemory."""

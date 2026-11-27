@@ -1,13 +1,22 @@
-import sqlite3
-import os
+"""Upgrade/migrate the Mimir SQLite database to the latest schema and backfill data."""
 
-db_path = 'data/assistant.db'
-if os.path.exists(db_path):
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
-    cursor.execute("UPDATE model_catalog SET score_reasoning=65.0, score_conversational=85.0 WHERE name='llama3.2:1b'")
-    conn.commit()
-    conn.close()
-    print("Updated data/assistant.db")
-else:
-    print(f"DB not found at {db_path}")
+import os
+import sys
+from pathlib import Path
+
+BACKEND_DIR = Path(__file__).resolve().parent
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from app.db import init_db
+from config.paths import get_paths
+
+
+def main() -> None:
+    paths = get_paths()
+    init_db()
+    print(f"Database updated to latest schema at {paths.database_file}")
+
+
+if __name__ == "__main__":
+    main()

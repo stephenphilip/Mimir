@@ -114,6 +114,25 @@ class LegacyIntentService(IIntentService):
         ):
             scores["document_generation"] += 2
 
+        # Boost explicit code-execution/generation requests; guard against passive mentions
+        # (e.g., "I am building an AI platform in Python" or "What programming language am I using?")
+        has_code_action = bool(
+            re.search(
+                r"\b(write|create|generate|implement|code|run|execute|debug|fix|calculate|compute|solve|sort|script|snippet)\b",
+                normalized,
+            )
+        )
+        is_explicit_code_target = bool(
+            re.search(
+                r"\b(python script|write (a |the )?(python|code|script|program|function|algorithm)|code to|script to|script that|program that|function to|calculate|compute)\b",
+                normalized,
+            )
+        )
+        if is_explicit_code_target:
+            scores["code_generation"] += 2
+        elif scores["code_generation"] == 1 and not has_code_action:
+            scores["code_generation"] = 0
+
         best_intent = "general_reasoning"
         max_score = 0
         total_score = sum(scores.values())
@@ -125,7 +144,11 @@ class LegacyIntentService(IIntentService):
 
         confidence = 0.5
         if total_score > 0:
-            confidence = min(0.95, 0.5 + (max_score / total_score) * 0.45)
+            if max_score == 1 and best_intent == "code_generation":
+                # Single passive keyword hit — let IntentAgent's LLM disambiguate
+                confidence = 0.65
+            else:
+                confidence = min(0.95, 0.5 + (max_score / total_score) * 0.45)
         elif best_intent == "general_reasoning":
             confidence = 0.90
 

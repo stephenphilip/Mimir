@@ -44,6 +44,7 @@ Thumbs.db
 
 # Artifacts
 artifacts/*
+ollama_models/
 
 # Environment / secrets
 mimir.env

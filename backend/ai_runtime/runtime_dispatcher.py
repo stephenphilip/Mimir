@@ -45,16 +45,26 @@ class AgentRuntime:
                     "id": conv.id,
                     "title": conv.title,
                     "user_id": conv.user_id,
-                    "project_id": conv.project_id
+                    "project_id": conv.project_id,
+                    "workspace_id": getattr(conv, "workspace_id", None),
                 }
+                if not workspace_id and getattr(conv, "workspace_id", None):
+                    context.execution_metadata["workspace_id"] = conv.workspace_id
             else:
-                context.conversation = {"id": conversation_id, "title": "New Chat", "user_id": 1, "project_id": None}
-                
+                context.conversation = {
+                    "id": conversation_id,
+                    "title": "New Chat",
+                    "user_id": 1,
+                    "project_id": None,
+                    "workspace_id": workspace_id,
+                }
+
             # 2. Save user message
             user_message = self.conversation_repo.add_message(
                 conv_id=conversation_id,
                 sender="user",
-                content=prompt
+                content=prompt,
+                workspace_id=context.execution_metadata.get("workspace_id"),
             )
             context.user = {"id": user_message.conversation.user_id if user_message.conversation else 1}
             

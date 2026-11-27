@@ -32,6 +32,9 @@ from .repositories.sqlite_repositories import (
     SQLiteSettingRepository,
     SQLiteModelRepository,
     SQLiteModelCatalogRepository,
+    SQLiteEpisodicRepository,
+    SQLiteEntityRepository,
+    SQLiteWorkspaceRepository,
 )
 from agents.intent_agent import IntentAgent
 from .services.capability_service import CapabilityService
@@ -105,6 +108,9 @@ def build_pipeline(
     model_repo = SQLiteModelRepository(db)
     setting_repo = SQLiteSettingRepository(db)
     catalog_repo = SQLiteModelCatalogRepository(db)
+    episodic_repo = SQLiteEpisodicRepository(db)
+    entity_repo = SQLiteEntityRepository(db)
+    workspace_repo = SQLiteWorkspaceRepository(db)
 
     # ── Model service + runtime binding ─────────────────────────────
     settings = get_settings()
@@ -118,12 +124,20 @@ def build_pipeline(
 
     # ── Core services ────────────────────────────────────────────────
     provider = OllamaProvider()
-    intent_service = IntentAgent(provider=provider, model_name="llama3.2:1b")
+    installed = [m.name for m in model_repo.get_all_installed() if m.status == "installed"]
+    intent_model = "llama3.2:1b" if "llama3.2:1b" in installed else (installed[0] if installed else "llama3.2:1b")
+    intent_service = IntentAgent(provider=provider, model_name=intent_model)
     capability_service = CapabilityService()
-    
+
     from memory.manager import MemoryManager
-    memory_manager = MemoryManager(mem_repo, conv_repo, setting_repo)
-    
+    memory_manager = MemoryManager(
+        mem_repo,
+        conv_repo,
+        setting_repo,
+        episodic_repo=episodic_repo,
+        entity_repo=entity_repo,
+    )
+
     context_builder = ContextBuilder(memory_manager)
     model_selector = ModelSelector(catalog_repo)
     planner = Planner()
@@ -146,18 +160,27 @@ def build_pipeline(
     from ai_runtime.runtime_dispatcher import AgentRuntime
 
     # ── AgentRuntime assembly ────────────────────────────────────────
-    
+
     intent_agent = intent_service  # It's already IntentAgent
     planner_agent = PlannerAgent(planner)
     memory_agent = MemoryAgent(context_builder)
-    reasoning_agent = ReasoningAgent(model_selector, provider, runtime, conv_repo, model_repo)
+    reasoning_agent = ReasoningAgent(
+        model_selector,
+        provider,
+        runtime,
+        conv_repo,
+        model_repo,
+        workspace_repo=workspace_repo,
+        model_service=ms,
+    )
     from tools.registry import ToolRegistry
     tool_registry = ToolRegistry(runtime.plugin_loader)
 
     tool_agent = ToolAgent(
         tool_registry=tool_registry,
         artifact_repo=art_repo,
-        tool_factory=executor_factory
+        tool_factory=executor_factory,
+        provider=provider,
     )
 
     agents = [

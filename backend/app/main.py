@@ -39,6 +39,7 @@ get_settings.cache_clear()
 from .db import SessionLocal, ensure_db_ready
 from .repositories.sqlite_repositories import (
     SQLiteConversationRepository,
+    SQLiteMemoryRepository,
     SQLiteModelRepository,
     SQLiteSettingRepository,
     SQLiteModelCatalogRepository,
@@ -209,6 +210,11 @@ def stream_with_cleanup(generator, db: Session, conv_id: str = None, runtime = N
         for chunk in generator:
             yield chunk
     finally:
+        if runtime is not None and hasattr(runtime, "bind_model_service"):
+            try:
+                runtime.bind_model_service(None)
+            except Exception:
+                pass
         db.close()
         if conv_id and runtime and hasattr(runtime, 'scheduler'):
             # Trigger background memory extraction tasks (Phase 6)
@@ -216,21 +222,39 @@ def stream_with_cleanup(generator, db: Session, conv_id: str = None, runtime = N
                 from app.db import SessionLocal
                 from agents.summarizer_agent import SummarizerAgent
                 from agents.entity_extractor import EntityExtractorAgent
-                from app.repositories.sqlite_repositories import SQLiteConversationRepository, SQLiteEpisodicRepository, SQLiteEntityRepository
+                from app.repositories.sqlite_repositories import (
+                    SQLiteConversationRepository,
+                    SQLiteEpisodicRepository,
+                    SQLiteEntityRepository,
+                    SQLiteModelRepository,
+                )
                 from app.providers.ollama_provider import OllamaProvider
-                
+
                 bg_db = SessionLocal()
                 try:
                     conv_repo = SQLiteConversationRepository(bg_db)
                     episodic_repo = SQLiteEpisodicRepository(bg_db)
                     entity_repo = SQLiteEntityRepository(bg_db)
+                    model_repo = SQLiteModelRepository(bg_db)
+                    installed = [
+                        m.name for m in model_repo.get_all_installed() if m.status == "installed"
+                    ]
+                    if not installed:
+                        return
+                    bg_model = "llama3.2:1b" if "llama3.2:1b" in installed else installed[0]
                     provider = OllamaProvider()
-                    
-                    summarizer = SummarizerAgent(conv_repo, episodic_repo, provider)
-                    extractor = EntityExtractorAgent(conv_repo, entity_repo, provider)
-                    
-                    summarizer.summarize_conversation(cid)
-                    extractor.extract_entities(cid)
+
+                    summarizer = SummarizerAgent(conv_repo, episodic_repo, provider, model=bg_model)
+                    extractor = EntityExtractorAgent(conv_repo, entity_repo, provider, model=bg_model)
+
+                    try:
+                        summarizer.summarize_conversation(cid)
+                    except Exception as exc:
+                        print(f"[Background] Summarizer failed for {cid}: {exc}")
+                    try:
+                        extractor.extract_entities(cid)
+                    except Exception as exc:
+                        print(f"[Background] Entity extractor failed for {cid}: {exc}")
                 finally:
                     bg_db.close()
             
@@ -273,11 +297,10 @@ def chat(req: ChatRequest):
     orchestrator = build_pipeline(db, paths, runtime)
 
     # Ensure conversation record exists before streaming starts
-    from .repositories.sqlite_repositories import SQLiteConversationRepository
     conv_repo = SQLiteConversationRepository(db)
 
     if not conv_repo.get_by_id(req.conversation_id):
-        conv_repo.create(req.conversation_id, "New Chat", 1)
+        conv_repo.create(req.conversation_id, "New Chat", 1, workspace_id=req.workspace_id)
 
     def _stream():
         for chunk in orchestrator.process_prompt(
@@ -306,18 +329,30 @@ def get_conversations(db: Session = Depends(get_db)):
         "id": c.id,
         "title": c.title,
         "updated_at": c.updated_at,
-        "project_id": c.project_id
+        "project_id": c.project_id,
+        "workspace_id": c.workspace_id,
     } for c in convs]
 
 
 @app.post("/api/conversations")
-def create_conversation(project_id: Optional[str] = None, db: Session = Depends(get_db)):
+def create_conversation(
+    project_id: Optional[str] = None,
+    workspace_id: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
     if not project_id or project_id == "null":
         project_id = None
+    if not workspace_id or workspace_id == "null":
+        workspace_id = None
     conv_repo = SQLiteConversationRepository(db)
     conv_id = str(uuid.uuid4())
-    conv_repo.create(conv_id, "New Chat", 1, project_id)
-    return {"id": conv_id, "title": "New Chat", "project_id": project_id}
+    conv = conv_repo.create(conv_id, "New Chat", 1, project_id, workspace_id=workspace_id)
+    return {
+        "id": conv.id,
+        "title": conv.title,
+        "project_id": conv.project_id,
+        "workspace_id": conv.workspace_id,
+    }
 
 
 @app.post("/api/conversations/{conv_id}/project")
@@ -394,29 +429,31 @@ def update_settings(settings: SettingsUpdate, db: Session = Depends(get_db)):
 @app.get("/api/system/status")
 def get_system_status(db: Session = Depends(get_db)):
     """Fetch hardware performance specifications, active download states, and active model lists."""
-    runtime, model_repo, _setting_repo, _catalog_repo = _build_runtime_for_request(db)
-    ms = runtime.model_service
+    runtime, model_repo, setting_repo, catalog_repo = _build_runtime_for_request(db)
+    try:
+        ms = runtime.model_service
+        hw = ms.detect_hardware()
+        ms.sync_models_to_db()
 
-    hw = ms.detect_hardware()
-    ms.sync_models_to_db()
+        models = model_repo.get_all_installed()
+        downloads = model_repo.get_all_downloads()
 
-    models = model_repo.get_all_installed()
-    downloads = model_repo.get_all_downloads()
-
-    return {
-        "hardware": hw,
-        "installed_models": [{
-            "name": m.name,
-            "size": m.size,
-            "status": m.status
-        } for m in models],
-        "downloads": [{
-            "model_name": dl.model_name,
-            "progress": dl.progress,
-            "status": dl.status,
-            "error": dl.error
-        } for dl in downloads]
-    }
+        return {
+            "hardware": hw,
+            "installed_models": [{
+                "name": m.name,
+                "size": m.size,
+                "status": m.status
+            } for m in models],
+            "downloads": [{
+                "model_name": dl.model_name,
+                "progress": dl.progress,
+                "status": dl.status,
+                "error": dl.error
+            } for dl in downloads]
+        }
+    finally:
+        runtime.bind_model_service(None)
 
 
 @app.get("/artifacts/{filename}")
